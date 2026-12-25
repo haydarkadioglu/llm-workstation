@@ -52,6 +52,8 @@ def create_app(settings: Settings, registry: McpRegistry = None) -> FastAPI:
         auto_backup.start()
         if settings.tunnel:
             start_cloudflare_tunnel(settings.port, access.token, settings.tunnel_token, settings.public_url)
+        if settings.cuda_setup:
+            manager.cuda.start()
         if settings.model:
             def initial_load():
                 time.sleep(1)
@@ -60,6 +62,9 @@ def create_app(settings: Settings, registry: McpRegistry = None) -> FastAPI:
             threading.Thread(target=initial_load, daemon=True).start()
         async with mcp_server.session_manager.run():
             yield
+        if manager.load_state == "waiting":
+            manager.cancel_load()
+        manager.cuda.stop()
         stop_cloudflare_tunnel()
         access.keys.flush()
         auto_backup.stop()

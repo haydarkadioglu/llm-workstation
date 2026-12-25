@@ -20,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--public-url", help="Address of your own tunnel, such as https://llm.example.com")
     parser.add_argument("--mcp-stdio", action="store_true", help="Serve MCP over stdio instead of HTTP")
     parser.add_argument("--fast-download", action="store_true", help="Use hf_xet for chat models: faster, but a paused download restarts")
+    parser.add_argument("--no-gpu-setup", action="store_true", help="Do not rebuild llama-cpp-python when it lacks support for this machine's GPU")
     args = parser.parse_args()
     if args.tunnel_token and not args.public_url:
         parser.error("--tunnel-token also needs --public-url")
@@ -56,6 +57,7 @@ def main() -> None:
         api_key=args.api_key,
         tunnel_token=args.tunnel_token,
         public_url=args.public_url,
+        cuda_setup=not args.no_gpu_setup,
     )
     try:
         app = create_app(settings)

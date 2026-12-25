@@ -57,11 +57,15 @@ The tunnel token comes from your own tunnel in the Cloudflare dashboard, with it
 
 ### GGUF on a GPU
 
-The default `llama-cpp-python` build runs on the CPU. To use the GPU, or to split a model between GPU and RAM, rebuild it with CUDA before starting:
+pip installs `llama-cpp-python` for the CPU only. On Linux with an NVIDIA GPU, Colab included, the app notices this at startup and rebuilds it with CUDA in the background. That takes several minutes and shows on the **My models** page. Meanwhile Transformers models work, and a GGUF model downloads and then waits. If the build fails, the old one stays and GGUF models run on the CPU. The full output is in `~/.llm-workstation/cuda_build.log`.
+
+Colab forgets the build with each session. To compile once instead of twice in a new session, ask for CUDA during the first install:
 
 ```bash
-CMAKE_ARGS="-DGGML_CUDA=on" pip install --force-reinstall --no-cache-dir llama-cpp-python
+CMAKE_ARGS="-DGGML_CUDA=on" pip install -r llm-workstation/requirements.txt
 ```
+
+Start with `--no-gpu-setup` to leave the installed build alone. On Windows, rebuild it yourself with the CUDA toolkit installed.
 
 ## Gated models and tokens
 
@@ -114,7 +118,7 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 
 - **GGUF** models run through llama.cpp and **Transformers** models load in the precision you choose. Each uses the chat template shipped with the model.
 - The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the My models page, and is remembered.
-- **Models larger than the GPU** work as GGUF files. **Runs on** in the My models page is Auto by default: it puts as many layers on the GPU as fit and runs the rest from RAM. You can also pick the GPU only, RAM only, or your own split. The more runs from RAM, the slower the answers, and a model larger than GPU and RAM together is read from disk, which is too slow for chatting. The store marks models that need both. This needs the CUDA build described above.
+- **Models larger than the GPU** work as GGUF files. **Runs on** in the My models page is Auto by default: it puts as many layers on the GPU as fit and runs the rest from RAM. You can also pick the GPU only, RAM only, or your own split. The more runs from RAM, the slower the answers, and a model larger than GPU and RAM together is read from disk, which is too slow for chatting. The store marks models that need both. This needs the CUDA build described in **GGUF on a GPU**.
 - Find models in the **Model store** or load them by name or link in **My models**. Image and video models also load in their own pages. One model runs at a time, so loading one replaces the current one.
 - **Precision** for Transformers models is yours to pick: 4-bit takes the least memory, 16-bit keeps the full quality, 8-bit sits in between. Auto uses 16-bit when it fits easily and 4-bit otherwise. Your choice is remembered per model, and **Measured speed** lists each precision apart. A GGUF file already has its precision, such as Q4_K_M in its name.
 - When a conversation outgrows the context, the oldest turns are left out and the app says so.

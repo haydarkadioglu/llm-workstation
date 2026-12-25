@@ -19,6 +19,7 @@ class Settings:
     api_key: Optional[str] = None
     tunnel_token: Optional[str] = None
     public_url: Optional[str] = None
+    cuda_setup: bool = False
 
 
 def read_json(path: Path, default: Any) -> Any:

@@ -111,8 +111,8 @@ class GgufBackend(ChatBackend):
         self.device, self.note = placement.describe(layers, total, size_mb, free_ram_mb)
         if free_vram and not offloads:
             self.note = (
-                "This GGUF model runs on the CPU although there is a GPU, because llama-cpp-python was "
-                "installed without CUDA. The README shows how to rebuild it."
+                "This GGUF model runs on the CPU although there is a GPU, because the installed "
+                "llama-cpp-python has no CUDA support. The README shows how to add it."
             )
 
         vocab = self.llm

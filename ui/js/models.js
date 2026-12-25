@@ -39,8 +39,18 @@ function renderStats(t) {
   if (t.device) cards.push(stat("Runs on", t.device));
   if (t.context_length) cards.push(stat("Context size", t.context_length.toLocaleString()));
   $("stats").replaceChildren(...cards);
+  renderGpuSetup(t);
   $("speedNote").textContent = t.speed_note;
   $("speedNote").classList.toggle("hidden", !t.speed_note);
+}
+
+function renderGpuSetup({ gpu_setup: setup, device }) {
+  const done = setup.state === "done";
+  const shown = setup.message && !(done && device);
+  const progress = setup.state !== "building" ? "" : setup.progress ? ` ${setup.progress}%` : setup.minutes ? ` ${setup.minutes} min so far.` : "";
+  const text = shown ? setup.message + progress : "";
+  if ($("gpuSetup").textContent !== text) $("gpuSetup").textContent = text;
+  $("gpuSetup").classList.toggle("hidden", !shown);
 }
 
 function speedRow(speed) {
@@ -74,14 +84,17 @@ function refreshSpeeds() {
 function renderLoadControl(t) {
   const copying = t.transfer?.status === "running";
   const downloading = !copying && t.load_state === "downloading";
+  const waiting = !copying && t.load_state === "waiting";
   const paused = !copying && t.load_state === "paused";
-  $("loadControl").classList.toggle("hidden", !downloading && !paused && !copying);
+  $("loadControl").classList.toggle("hidden", !downloading && !waiting && !paused && !copying);
   $("loadPause").classList.toggle("hidden", !downloading);
   $("loadResume").classList.toggle("hidden", !paused);
   renderTransfer(t.transfer);
   if (copying) {
     const speed = t.transfer.speed ? ` (${t.transfer.speed})` : "";
     $("loadControlText").textContent = `Copying ${t.transfer.label}: ${t.transfer.pct}%${speed}`;
+  } else if (waiting) {
+    $("loadControlText").textContent = `${displayName(t.loading_model)}: ${t.model_status}`;
   } else if (downloading || paused) {
     const note = t.loading_note ? ` ${t.loading_note}` : "";
     $("loadControlText").textContent = `${displayName(t.loading_model)}: ${t.model_status}.${note}`;

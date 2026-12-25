@@ -12,6 +12,7 @@ from ..hub.source import is_url, parse_model_source
 from ..secrets import friendly_error, resolve_token
 from ..telemetry import free_ram_mb, free_vram_each_mb
 from .base import ChatBackend, GenerationParams, Message, Usage
+from .cuda import CudaSetup
 
 SETTINGS_FILE = DATA_DIR / "model_settings.json"
 
@@ -31,6 +32,7 @@ class ModelManager:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.cuda = CudaSetup()
         self.backend: Optional[ChatBackend] = None
         self.pipeline = None
         self.pipeline_kind: Optional[str] = None
@@ -42,7 +44,7 @@ class ModelManager:
         self.tokens_per_sec = 0.0
         self.last_usage: Optional[Usage] = None
         self._active_cancel: Optional[threading.Event] = None
-        self.load_state = "idle"  # idle | preparing | downloading | loading | paused
+        self.load_state = "idle"  # idle | preparing | downloading | waiting | loading | paused
         self.loading_model: Optional[str] = None
         self.loading_note = ""
         self.stop_request: Optional[str] = None
@@ -138,7 +140,8 @@ class ModelManager:
 
     def _finish_cancel(self, model_id: str) -> None:
         try:
-            cache.discard_partial(model_id)
+            if not os.path.exists(model_id):  # a local file was never downloaded
+                cache.discard_partial(model_id)
         except OSError as err:
             print(f"[Model] Could not remove partial files: {err}")
         self.load_state = "idle"
@@ -160,7 +163,7 @@ class ModelManager:
         return True
 
     def cancel_load(self) -> bool:
-        if self.load_state == "downloading":
+        if self.load_state in ("downloading", "waiting"):
             self.stop_request = "cancel"
             return True
         if self.load_state == "paused":
@@ -175,6 +178,16 @@ class ModelManager:
         result = run_download(kind, model_id, token, self)
         self.load_state = "loading"
         return result
+
+    def _wait_for_gpu_support(self) -> None:
+        """llama.cpp must not be imported while it is being replaced."""
+        while not self.cuda.wait(0.2):
+            self.load_state = "waiting"
+            done = f" {self.cuda.progress}%" if self.cuda.progress else ""
+            self.status = f"Waiting for GPU support to install...{done}"
+            if self.stop_request:
+                raise DownloadStopped("cancel")
+        self.load_state = "loading"
 
     def _load_pipeline(self, model_id: str, kind: str, token: Optional[str]) -> None:
         from .diffusion import load_pipeline
@@ -197,6 +210,7 @@ class ModelManager:
             else:
                 result = self._download("url" if linked else "gguf", model_id, token)
                 path, size_mb = result["path"], result["size_mb"]
+            self._wait_for_gpu_support()
             self.status = "Loading GGUF into memory..."
             return GgufBackend(path, n_ctx, options.get("gpu_share", "auto"), free_vram_each_mb(), free_ram_mb(), size_mb)
 
@@ -275,6 +289,7 @@ class ModelManager:
             "loading_note": self.loading_note,
             "loading_progress": self.loading_progress,
             "loading_speed": self.loading_speed,
+            "gpu_setup": self.cuda.snapshot(),
             "error_message": self.error_message,
             "tokens_per_sec": self.tokens_per_sec,
             "precision": self.backend.precision if self.backend else "",

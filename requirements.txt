@@ -18,6 +18,6 @@ pypdf>=5.0.0
 psutil>=5.9.0
 nvidia-ml-py>=12.535.0
 
-# GGUF. pip builds this from source against the CUDA toolkit when one is set up
-# (see the GGUF section of the README), which takes a few minutes the first time.
+# GGUF. pip builds this for the CPU. The app adds GPU support at startup where it can
+# (see "GGUF on a GPU" in the README).
 llama-cpp-python>=0.3.16
