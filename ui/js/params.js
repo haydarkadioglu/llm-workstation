@@ -23,7 +23,7 @@ const DEFAULTS = {
   top_k: 40,
   min_p: 0.05,
   repeat_penalty: 1.1,
-  max_tokens: 1024,
+  max_tokens: 2048,
   persona: "short",
   system_prompt: PERSONAS.short[1],
   seed: "",

@@ -1,7 +1,7 @@
 import base64
 import threading
-import time
 from io import BytesIO
+from pathlib import Path
 from typing import Iterator, List, Optional, Union
 
 import torch
@@ -17,7 +17,7 @@ from transformers import (
     TextIteratorStreamer,
 )
 
-from .base import Capabilities, ChatBackend, GenerationParams, Message, StopFilter, Usage
+from .base import Capabilities, ChatBackend, GenerationParams, Message, SpeedMeter, StopFilter, Usage
 from .template import CHATML_TEMPLATE, merge_system_into_user, normalize_messages, supports_tools
 
 VISION_TYPES = ("vision", "vl", "mllama", "llava", "paligemma", "internvl")
@@ -28,12 +28,72 @@ def decode_image(data_url: str) -> Image.Image:
     return Image.open(BytesIO(base64.b64decode(payload))).convert("RGB")
 
 
+MIN_CTX = 2048
+CPU_CTX = 8192
+FALLBACK_CTX = 32768
+CACHE_SHARE = 0.6  # of the memory left after loading, the rest is for computing
+IMAGE_TOKENS = 1000  # rough, the real number depends on the picture's size
+FULL_PRECISION_SHARE = 0.4
+OUT_OF_MEMORY = "The GPU ran out of memory. Start a new chat, or load the model again with a smaller context size."
+
+
 class _Cancelled(StoppingCriteria):
-    def __init__(self, cancel: threading.Event):
-        self.cancel = cancel
+    def __init__(self, *events: threading.Event):
+        self.events = events
 
     def __call__(self, input_ids, scores, **kwargs) -> bool:
-        return self.cancel.is_set()
+        return any(event.is_set() for event in self.events)
+
+
+class _CountingStreamer(TextIteratorStreamer):
+    """Counts tokens. The pieces of text it hands out are words, not tokens."""
+
+    def __init__(self, tokenizer, meter: SpeedMeter):
+        super().__init__(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        self.meter = meter
+        self.tokens = 0
+
+    def put(self, value):
+        if not self.next_tokens_are_prompt:
+            self.tokens += 1
+            self.meter.tick()
+        super().put(value)
+
+
+def context_limit(config, wanted: Optional[int], free_bytes: Optional[int]) -> int:
+    """What the model was trained for, cut to what the memory can hold."""
+    text = config.get_text_config()
+    trained = int(getattr(text, "max_position_embeddings", 0) or FALLBACK_CTX)
+    if wanted:
+        return min(wanted, trained)
+    if free_bytes is None:
+        return min(trained, CPU_CTX)
+    heads = getattr(text, "num_attention_heads", None)
+    layers = getattr(text, "num_hidden_layers", None)
+    if not heads or not layers:
+        return min(trained, FALLBACK_CTX)
+    head_size = getattr(text, "head_dim", None) or text.hidden_size // heads
+    kept_heads = getattr(text, "num_key_value_heads", None) or heads
+    bytes_per_token = 2 * layers * kept_heads * head_size * 2  # keys and values, 16 bit each
+    affordable = int(free_bytes * CACHE_SHARE / bytes_per_token) // 1024 * 1024
+    return min(trained, max(affordable, MIN_CTX))
+
+
+def _half_precision() -> torch.dtype:
+    try:
+        return torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+    except TypeError:  # older torch
+        return torch.float16
+
+
+def _fits_unquantized(path: str, config, dtype: torch.dtype) -> bool:
+    """4-bit saves memory but slows writing down, so small models skip it."""
+    if dtype == torch.float16 and "gemma" in (getattr(config, "model_type", "") or ""):
+        return False  # overflows in float16
+    size = sum(f.stat().st_size for f in Path(path).glob("*.safetensors"))
+    if "float32" in str(getattr(config, "dtype", "")):
+        size //= 2
+    return 0 < size < torch.cuda.mem_get_info()[0] * FULL_PRECISION_SHARE
 
 
 def _load_weights(path: str, config: AutoConfig):
@@ -44,6 +104,13 @@ def _load_weights(path: str, config: AutoConfig):
 
     if "quantization_config" in config.to_dict():
         return AutoModelForCausalLM.from_pretrained(path, device_map="auto", **common)
+
+    dtype = _half_precision()
+    if _fits_unquantized(path, config, dtype):
+        try:
+            return AutoModelForCausalLM.from_pretrained(path, device_map="auto", dtype=dtype, **common)
+        except Exception as err:
+            print(f"[HF] 16-bit load failed ({err}), trying 4-bit.")
 
     try:
         quant = BitsAndBytesConfig(
@@ -59,7 +126,7 @@ def _load_weights(path: str, config: AutoConfig):
 
 
 class HfBackend(ChatBackend):
-    def __init__(self, path: str, model_id: str):
+    def __init__(self, path: str, model_id: str, n_ctx: Optional[int] = None):
         config = AutoConfig.from_pretrained(path, trust_remote_code=True)
         model_type = (getattr(config, "model_type", "") or "").lower()
         vision = any(t in model_type for t in VISION_TYPES) or any(
@@ -86,13 +153,15 @@ class HfBackend(ChatBackend):
             template = "".join(template.values())
         elif isinstance(template, list):
             template = "".join(t.get("template", "") for t in template)
+        gpu = torch.cuda.is_available()
+        self.device = "GPU" if gpu else "CPU"
+        if not gpu:
+            self.note = "No GPU was found, so this model runs on the CPU and answers slowly."
         self.capabilities = Capabilities(
             tools=supports_tools(template),
             vision=bool(self.processor),
-            context_length=int(getattr(config, "max_position_embeddings", 0) or getattr(self.tokenizer, "model_max_length", 4096)),
+            context_length=context_limit(config, n_ctx, torch.cuda.mem_get_info()[0] if gpu else None),
         )
-        if self.capabilities.context_length > 1_000_000:
-            self.capabilities.context_length = 32768
 
     def _render(self, messages: List[Message], tools: Optional[List[dict]]) -> str:
         args = dict(tokenize=False, add_generation_prompt=True, tools=tools or None)
@@ -102,7 +171,11 @@ class HfBackend(ChatBackend):
             return self.tokenizer.apply_chat_template(merge_system_into_user(messages), **args)
 
     def count_tokens(self, messages: List[Message], tools: Optional[List[dict]] = None) -> int:
-        return len(self.tokenizer(self._render(normalize_messages(messages), tools)).input_ids)
+        used = len(self.tokenizer(self._render(normalize_messages(messages), tools)).input_ids)
+        if self.processor:
+            parts = [p for m in messages if isinstance(m.get("content"), list) for p in m["content"]]
+            used += IMAGE_TOKENS * sum(p.get("type") == "image_url" for p in parts)
+        return used
 
     def _build_inputs(self, messages: List[Message], tools: Optional[List[dict]]):
         images = []
@@ -141,15 +214,19 @@ class HfBackend(ChatBackend):
         if params.seed is not None:
             torch.manual_seed(params.seed)
 
-        streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+        meter = SpeedMeter()
+        streamer = _CountingStreamer(self.tokenizer, meter)
+        # Kept apart from `cancel`: reaching a stop string is a normal end, not the user giving up.
+        reached_stop = threading.Event()
+        limit = max(min(params.max_tokens, self.capabilities.context_length - prompt_tokens), 1)
         sample = params.temperature > 0.0
         kwargs = dict(
             **inputs,
             streamer=streamer,
-            max_new_tokens=params.max_tokens,
+            max_new_tokens=limit,
             do_sample=sample,
             repetition_penalty=params.repeat_penalty,
-            stopping_criteria=StoppingCriteriaList([_Cancelled(cancel)]),
+            stopping_criteria=StoppingCriteriaList([_Cancelled(cancel, reached_stop)]),
         )
         if sample:
             kwargs.update(temperature=params.temperature, top_p=params.top_p, top_k=params.top_k, min_p=params.min_p)
@@ -166,32 +243,30 @@ class HfBackend(ChatBackend):
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
 
-        started = time.time()
-        count = 0
         stops = StopFilter(params.stop)
         for piece in streamer:
             text = stops.feed(piece)
-            if piece:
-                count += 1
             if text:
                 yield text
             if stops.stopped:
-                cancel.set()
+                reached_stop.set()
         tail = stops.flush()
         if tail:
             yield tail
         thread.join()
         if errors:
+            if isinstance(errors[0], torch.cuda.OutOfMemoryError):
+                torch.cuda.empty_cache()
+                raise RuntimeError(OUT_OF_MEMORY)
             raise errors[0]
 
-        elapsed = time.time() - started
         if stops.stopped:
             finish = "stop"
         elif cancel.is_set():
             finish = "cancelled"
         else:
-            finish = "length" if count >= params.max_tokens else "stop"
-        yield Usage(prompt_tokens, count, finish, round(count / elapsed, 2) if elapsed > 0 else 0.0)
+            finish = "length" if streamer.tokens >= limit else "stop"
+        yield meter.usage(prompt_tokens, streamer.tokens, finish)
 
     def close(self) -> None:
         self.model = None

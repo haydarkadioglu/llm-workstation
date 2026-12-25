@@ -6,7 +6,7 @@ from typing import Callable, Iterator, List, Optional
 from ..engine.base import GenerationParams, Usage
 from ..engine.manager import ModelManager
 from .approvals import Approvals
-from .context import clip_tool_result, fit_context
+from .context import MIN_ANSWER_ROOM, ContextOverflow, clip_tool_result, fit_context
 from .tool_format import StreamParser, ToolCall, legacy_messages, with_tool_guidance
 
 DEFAULT_MAX_STEPS = 10
@@ -92,7 +92,11 @@ def run_agent(
     capabilities = manager.backend.capabilities
     seen: dict = {}
     usage = Usage()
+    written = 0
+    first_token = None
     tools_spent = False
+    if manager.lock.locked():
+        yield {"type": "waiting"}
 
     for step in range(max_steps + 1):
         current = tools() if callable(tools) else tools
@@ -110,6 +114,8 @@ def run_agent(
         fitted, used, dropped = fit_context(
             prompt_messages, template_tools, manager.count_tokens, capabilities.context_length, params.max_tokens
         )
+        if used + MIN_ANSWER_ROOM > capabilities.context_length:
+            raise ContextOverflow(used, capabilities.context_length)
         yield {"type": "context", "used": used, "limit": capabilities.context_length, "dropped": dropped}
 
         parser = StreamParser(active)
@@ -118,6 +124,8 @@ def run_agent(
         yield from _generate_step(manager, fitted, template_tools, step_params, cancel, parser, collected)
 
         usage = collected.get("usage", usage)
+        written += usage.completion_tokens
+        first_token = usage.first_token_sec if first_token is None else first_token
         calls = parser.calls
         calls.extend(ToolCall(f"call_invalid_{i}", "invalid_tool_call", {}, error=e) for i, e in enumerate(parser.errors))
         # Models batch dependent calls and invent the arguments they cannot know yet
@@ -180,6 +188,8 @@ def run_agent(
         "type": "done",
         "finish_reason": "cancelled" if cancel.is_set() else usage.finish_reason,
         "prompt_tokens": usage.prompt_tokens,
-        "completion_tokens": usage.completion_tokens,
+        "completion_tokens": written,
         "tokens_per_sec": usage.tokens_per_sec,
+        "first_token_sec": first_token or 0.0,
+        "model": manager.model_id,
     }

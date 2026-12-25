@@ -9,7 +9,7 @@ from ..config import DATA_DIR, read_json, write_json
 from . import drive
 
 FOLDERS = ("skills", "tasks", "chats")
-FILES = ("mcp.json", "model_settings.json", "api_keys.json")
+FILES = ("mcp.json", "model_settings.json", "api_keys.json", "model_speeds.json")
 TOKEN_FILE = "secrets.json"
 INFO_FILE = "backup.json"
 SETTINGS_FILE = DATA_DIR / "drive.json"

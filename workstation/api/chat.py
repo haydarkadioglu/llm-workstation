@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from ..agent.loop import DEFAULT_MAX_STEPS, run_agent
 from ..config import DATA_DIR, read_json, write_json
 from ..engine.base import GenerationParams
+from ..engine.template import asks_about_image
 from .streaming import HEARTBEAT, HEARTBEAT_FRAME, HEARTBEAT_SECONDS, iterate_in_thread, sse
 
 router = APIRouter()
@@ -47,6 +48,9 @@ async def chat(payload: ChatPayload, request: Request):
     if payload.system_prompt:
         messages.append({"role": "system", "content": payload.system_prompt})
     messages.extend(m.model_dump() for m in payload.messages)
+
+    if asks_about_image(messages) and not manager.backend.capabilities.vision:
+        raise HTTPException(status_code=400, detail="This model cannot see images. Load a vision model, such as Qwen2 VL.")
 
     tools_on = payload.agent_mode
     tools = chat_tools.definitions if tools_on else []
@@ -103,10 +107,29 @@ def _chat_path(chat_id: str):
     return CHATS_DIR / f"{chat_id}.json"
 
 
+_summaries: Dict[str, tuple] = {}
+
+
+def _summary(path) -> Optional[dict]:
+    """Chats can hold whole images, so an unchanged file is not read again for its title."""
+    try:
+        stamp = path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+    known = _summaries.get(str(path))
+    if known and known[0] == stamp:
+        return known[1]
+    chat_data = read_json(path, None)
+    if not chat_data:
+        return None
+    summary = {k: chat_data.get(k) for k in ("id", "title", "updated")}
+    _summaries[str(path)] = (stamp, summary)
+    return summary
+
+
 @router.get("/api/chats")
 def list_chats():
-    chats = [read_json(path, None) for path in CHATS_DIR.glob("*.json")]
-    summaries = [{k: c.get(k) for k in ("id", "title", "updated")} for c in chats if c]
+    summaries = [s for s in map(_summary, CHATS_DIR.glob("*.json")) if s]
     return sorted(summaries, key=lambda c: c.get("updated") or 0, reverse=True)
 
 
@@ -122,6 +145,20 @@ def get_chat(chat_id: str):
 def save_chat(chat_id: str, chat_data: Dict[str, Any]):
     write_json(_chat_path(chat_id), {**chat_data, "id": chat_id})
     return {"status": "ok"}
+
+
+class RenamePayload(BaseModel):
+    title: str
+
+
+@router.post("/api/chats/{chat_id}/title")
+def rename_chat(chat_id: str, payload: RenamePayload):
+    chat_data = get_chat(chat_id)
+    title = payload.title.strip()[:80]
+    if not title:
+        raise HTTPException(status_code=400, detail="A title cannot be empty.")
+    write_json(_chat_path(chat_id), {**chat_data, "title": title})
+    return {"title": title}
 
 
 @router.delete("/api/chats/{chat_id}")

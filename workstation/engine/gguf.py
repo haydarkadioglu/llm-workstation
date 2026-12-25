@@ -1,9 +1,8 @@
 import re
 import threading
-import time
 from typing import Dict, Iterator, List, Optional, Tuple, Union
 
-from .base import Capabilities, ChatBackend, GenerationParams, Message, Usage
+from .base import Capabilities, ChatBackend, GenerationParams, Message, SpeedMeter, Usage
 from .template import CHATML_TEMPLATE, ChatRenderer, normalize_messages, supports_tools
 
 MIN_CTX = 2048
@@ -80,6 +79,14 @@ class GgufBackend(ChatBackend):
         if self.llm is None:
             raise RuntimeError(f"Could not allocate a context for this model: {last_error}")
 
+        offloads = llama_cpp.llama_supports_gpu_offload() and n_gpu_layers != 0
+        self.device = "GPU" if offloads and free_vram_mb is not None else "CPU"
+        if free_vram_mb is not None and not llama_cpp.llama_supports_gpu_offload():
+            self.note = (
+                "This GGUF model runs on the CPU although there is a GPU, because llama-cpp-python was "
+                "installed without CUDA. The README shows how to rebuild it."
+            )
+
         vocab = self.llm
         self.eos_token = vocab.detokenize([vocab.token_eos()], special=True).decode("utf-8", "ignore")
         bos = vocab.detokenize([vocab.token_bos()], special=True).decode("utf-8", "ignore") if vocab.token_bos() >= 0 else ""
@@ -114,7 +121,7 @@ class GgufBackend(ChatBackend):
         if params.seed is not None:
             self.llm.set_seed(params.seed)
 
-        started = time.time()
+        meter = SpeedMeter()
         count = 0
         finish = "stop"
         generator = self.llm.create_completion(
@@ -136,14 +143,16 @@ class GgufBackend(ChatBackend):
                 choice = chunk["choices"][0]
                 if choice.get("text"):
                     count += 1
+                    meter.tick()
                     yield choice["text"]
                 if choice.get("finish_reason"):
                     finish = choice["finish_reason"]
         finally:
             generator.close()
 
-        elapsed = time.time() - started
-        yield Usage(len(tokens), count, finish, round(count / elapsed, 2) if elapsed > 0 else 0.0)
+        # One piece can hold several tokens, so the context knows the count better.
+        count = max(count, self.llm.n_tokens - len(tokens))
+        yield meter.usage(len(tokens), count, finish)
 
     def close(self) -> None:
         if self.llm is not None:
