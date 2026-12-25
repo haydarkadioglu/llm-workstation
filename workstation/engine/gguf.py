@@ -2,6 +2,7 @@ import re
 import threading
 from typing import Dict, Iterator, List, Optional, Tuple, Union
 
+from . import placement
 from .base import Capabilities, ChatBackend, GenerationParams, Message, SpeedMeter, Usage
 from .template import CHATML_TEMPLATE, ChatRenderer, normalize_messages, supports_tools
 
@@ -61,7 +62,15 @@ def _templates_from_metadata(metadata: Dict[str, str]) -> Dict[str, str]:
 
 
 class GgufBackend(ChatBackend):
-    def __init__(self, path: str, n_ctx: Optional[int], n_gpu_layers: int, free_vram_mb: Optional[float], file_size_mb: float):
+    def __init__(
+        self,
+        path: str,
+        n_ctx: Optional[int],
+        gpu_share: placement.Share,
+        free_vram: List[float],
+        free_ram_mb: Optional[float],
+        size_mb: float,
+    ):
         import llama_cpp
 
         probe = llama_cpp.Llama(model_path=path, vocab_only=True, verbose=False)
@@ -70,26 +79,37 @@ class GgufBackend(ChatBackend):
 
         arch = metadata.get("general.architecture", "")
         train_ctx = int(metadata.get(f"{arch}.context_length", 0) or 0)
-        wanted = n_ctx or default_n_ctx(train_ctx, free_vram_mb, file_size_mb)
+        wanted = n_ctx or default_n_ctx(train_ctx, sum(free_vram) if free_vram else None, size_mb)
+
+        offloads = llama_cpp.llama_supports_gpu_offload()
+        automatic = gpu_share == "auto"
+        total = placement.layer_count(metadata)
+        if not free_vram or not offloads:
+            layers = 0
+        elif automatic:
+            layers = placement.layers_that_fit(metadata, size_mb, free_vram, wanted)
+        else:
+            layers = placement.layers_for_share(gpu_share, total)
 
         self.llm = None
         last_error = None
-        for size in (wanted, wanted // 2, wanted // 4):
+        for size, layers in placement.attempts(wanted, layers, automatic):
             try:
                 self.llm = llama_cpp.Llama(
-                    model_path=path, n_gpu_layers=n_gpu_layers, n_ctx=size, n_batch=512, verbose=False
+                    model_path=path, n_gpu_layers=layers, n_ctx=size, n_batch=512, verbose=False
                 )
                 break
             except ValueError as err:
-                print(f"[GGUF] Could not create a {size} token context: {err}")
+                print(f"[GGUF] Could not load with {size} tokens of context and {layers} GPU layers: {err}")
                 last_error = err
         if self.llm is None:
-            raise RuntimeError(f"Could not allocate a context for this model: {last_error}")
+            if not automatic and layers and size_mb * layers / (total or 1) > sum(free_vram) - placement.GPU_RESERVE_MB:
+                raise RuntimeError("That share of the model does not fit on the GPU. Choose a smaller share, or Auto.")
+            raise RuntimeError(f"Could not load this model: {last_error}")
 
-        offloads = llama_cpp.llama_supports_gpu_offload() and n_gpu_layers != 0
         self.precision = quant_name(path)
-        self.device = "GPU" if offloads and free_vram_mb is not None else "CPU"
-        if free_vram_mb is not None and not llama_cpp.llama_supports_gpu_offload():
+        self.device, self.note = placement.describe(layers, total, size_mb, free_ram_mb)
+        if free_vram and not offloads:
             self.note = (
                 "This GGUF model runs on the CPU although there is a GPU, because llama-cpp-python was "
                 "installed without CUDA. The README shows how to rebuild it."

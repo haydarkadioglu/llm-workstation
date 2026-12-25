@@ -29,18 +29,23 @@ async function refreshToken() {
   else if (legacy) $("hfToken").value = legacy;
 }
 
+/** Checks the token with Hugging Face and keeps it on the server. */
+export async function saveHfToken(token) {
+  await api.post("/api/hf/token", { token });
+  toast("Token saved");
+  refreshToken();
+}
+
 async function saveToken(event) {
   event.preventDefault();
   $("hfTokenSave").disabled = true;
   try {
-    await api.post("/api/hf/token", { token: $("hfToken").value });
+    await saveHfToken($("hfToken").value);
     $("hfToken").value = "";
-    toast("Token saved");
   } catch (err) {
     showError(err);
   }
   $("hfTokenSave").disabled = false;
-  refreshToken();
 }
 
 export function initSettings() {

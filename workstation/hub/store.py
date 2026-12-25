@@ -6,6 +6,7 @@ import re
 from typing import Dict, List, Optional
 
 from huggingface_hub import HfApi, get_session, hf_hub_url
+from huggingface_hub.errors import GatedRepoError
 from huggingface_hub.utils import build_hf_headers, hf_raise_for_status
 
 from ..engine.gguf import quant_name, shard_names
@@ -40,7 +41,7 @@ KNOWN = {
 ADULT_TAGS = {"not-for-all-audiences", "nsfw"}
 # Helpers that speed up another model and cannot chat by themselves.
 HELPER = re.compile(r"dflash|dspark|draft|speculator", re.IGNORECASE)
-NOT_A_MODEL = re.compile(r"mmproj|imatrix|vocab", re.IGNORECASE)
+NOT_A_MODEL = re.compile(r"mmproj|imatrix|vocab|(?:^|/)mtp-", re.IGNORECASE)
 FRONT_MATTER = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.DOTALL)
 
 def _license(tags: List[str]) -> Optional[str]:
@@ -135,9 +136,19 @@ def details(repo_id: str) -> dict:
         **_describe(model),
         "format": "diffusers" if diffusion else "gguf" if variants else "transformers",
         "variants": variants,
+        "manual_approval": model.gated == "manual",
         "size": _weights(sizes),
         "quantized": "quantization_config" in (model.config or {}),
     }
+
+
+def has_access(repo_id: str) -> bool:
+    """Whether the token in use may download this model."""
+    try:
+        HfApi().auth_check(repo_id, token=resolve_token())
+        return True
+    except GatedRepoError:
+        return False
 
 
 def readme(repo_id: str) -> str:

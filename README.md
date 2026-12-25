@@ -57,7 +57,7 @@ The tunnel token comes from your own tunnel in the Cloudflare dashboard, with it
 
 ### GGUF on a GPU
 
-The default `llama-cpp-python` build runs on the CPU. For GPU layers, rebuild it with CUDA before starting:
+The default `llama-cpp-python` build runs on the CPU. To use the GPU, or to split a model between GPU and RAM, rebuild it with CUDA before starting:
 
 ```bash
 CMAKE_ARGS="-DGGML_CUDA=on" pip install --force-reinstall --no-cache-dir llama-cpp-python
@@ -65,7 +65,7 @@ CMAKE_ARGS="-DGGML_CUDA=on" pip install --force-reinstall --no-cache-dir llama-c
 
 ## Gated models and tokens
 
-Most models need no token. For gated or private ones, save a Hugging Face token in **Settings**. It is checked first, then stored in `secrets.json` in plain text, and the app never shows it again. Anyone signed in to the app can download with it, so use a read-only token. Without a saved token, `HF_TOKEN` from the environment is used.
+Most models need no token. Some makers ask you to accept their terms first. Open such a model in the store and it shows the steps: save a token, accept the terms on Hugging Face, and come back. The app checks that you have permission before it lets you download. The token can also be saved in **Settings**, which private models need. It is checked first, then stored in `secrets.json` in plain text, and the app never shows it again. Anyone signed in to the app can download with it, so use a read-only token. Without a saved token, `HF_TOKEN` from the environment is used.
 
 ## Model store
 
@@ -113,7 +113,8 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 ## Models
 
 - **GGUF** models run through llama.cpp and **Transformers** models load in the precision you choose. Each uses the chat template shipped with the model.
-- The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the My models page, along with GPU layers, and is remembered.
+- The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the My models page, and is remembered.
+- **Models larger than the GPU** work as GGUF files. **Runs on** in the My models page is Auto by default: it puts as many layers on the GPU as fit and runs the rest from RAM. You can also pick the GPU only, RAM only, or your own split. The more runs from RAM, the slower the answers, and a model larger than GPU and RAM together is read from disk, which is too slow for chatting. The store marks models that need both. This needs the CUDA build described above.
 - Find models in the **Model store** or load them by name or link in **My models**. Image and video models also load in their own pages. One model runs at a time, so loading one replaces the current one.
 - **Precision** for Transformers models is yours to pick: 4-bit takes the least memory, 16-bit keeps the full quality, 8-bit sits in between. Auto uses 16-bit when it fits easily and 4-bit otherwise. Your choice is remembered per model, and **Measured speed** lists each precision apart. A GGUF file already has its precision, such as Q4_K_M in its name.
 - When a conversation outgrows the context, the oldest turns are left out and the app says so.

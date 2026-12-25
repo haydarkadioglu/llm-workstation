@@ -185,8 +185,16 @@
               <option value="16">16-bit, best quality</option>
             </select>
           </label>
-          <label>GPU layers
-            <input type="number" id="loadGpu" placeholder="All" min="-1">
+          <label>Runs on
+            <select id="loadPlace">
+              <option value="auto">Auto, GPU first</option>
+              <option value="100">GPU only</option>
+              <option value="custom">GPU and RAM, my split</option>
+              <option value="0">RAM only</option>
+            </select>
+          </label>
+          <label class="hidden" id="loadShareRow"><span id="loadShareText"></span>
+            <input type="range" id="loadShare" min="5" max="95" step="5" value="50">
           </label>
           <button class="primary">Load</button>
           <button type="button" id="unload">Unload</button>
@@ -246,6 +254,7 @@
         <p class="muted"><span id="storeAuthor"></span> · <a id="storeLink" target="_blank" rel="noopener noreferrer">Open on Hugging Face</a></p>
         <p class="muted" id="storeFacts"></p>
         <div id="storeWarnings"></div>
+        <div id="storeAccess"></div>
         <div id="storeChoices"></div>
         <details class="fold" id="storeAboutFold"><summary>About this model</summary><div class="fold-body md" id="storeAbout"></div></details>
       </dialog>
@@ -445,7 +454,7 @@ drive.mount('/content/drive')</pre>
     <section id="view-settings" class="view page hidden">
       <div class="card">
         <h2>Hugging Face</h2>
-        <p class="muted">Optional. Only gated and private models need a token. It is saved on this server in plain text and never shown again. Anyone signed in to this app can download with it, so use a read-only token.</p>
+        <p class="muted">Optional. Only gated and private models need a token. It is saved on this server in plain text and never shown again. Anyone signed in to this app can download with it, so use a read-only token. <a href="https://huggingface.co/settings/tokens/new?tokenType=read" target="_blank" rel="noopener noreferrer">Create one on Hugging Face</a></p>
         <p id="hfTokenStatus"></p>
         <form class="row-form" id="hfTokenForm">
           <label class="grow">Access token

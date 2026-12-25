@@ -3,8 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from huggingface_hub.errors import RepositoryNotFoundError
+from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
+from workstation import secrets
 from workstation.config import Settings
 from workstation.engine.gguf import quant_name
 from workstation.hub import store
@@ -31,7 +32,8 @@ def hub(monkeypatch):
         return value
 
     api = SimpleNamespace(
-        list_models=lambda **kw: answer(hub.models, kw), model_info=lambda repo, **kw: answer(hub.models[0], kw)
+        list_models=lambda **kw: answer(hub.models, kw), model_info=lambda repo, **kw: answer(hub.models[0], kw),
+        auth_check=lambda repo, **kw: answer(None, kw),
     )
     monkeypatch.setattr(store, "HfApi", lambda: api)
     return hub
@@ -77,7 +79,7 @@ def test_every_search_is_live_and_short(hub):
 
 def test_versions_are_sorted_and_whole(hub):
     hub.models = [model(
-        "a/b", "m-Q8_0.gguf", "mmproj-f16.gguf", "m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf",
+        "a/b", "m-Q8_0.gguf", "mmproj-f16.gguf", "MTP/mtp-m-Q4_0.gguf", "m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf",
         "broken-Q2_K-00001-of-00002.gguf", sizes=10,
     )]
     details = store.details("a/b")
@@ -157,3 +159,23 @@ def test_apple_only_models_are_left_out(hub):
     apple.tags = [*(apple.tags or []), "mlx"]
     hub.models = [apple, normal]
     assert ids("chat") == ["Qwen/a"]
+
+
+def test_permission_is_checked_before_a_download(hub, tmp_path, monkeypatch):
+    monkeypatch.setattr("workstation.secrets.SECRETS_FILE", tmp_path / "secrets.json")
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    client = TestClient(create_app(Settings(model=None, tunnel=False), McpRegistry(tmp_path / "m.json")))
+    url = "/api/store/access?repo_id=a/b"
+    reply = SimpleNamespace(headers={}, status_code=403, request=None)
+    hub.error = GatedRepoError("x", response=reply)
+    assert client.get(url).json() == {"access": False, "token": {"source": None, "hint": None, "account": None}}
+
+    secrets.save_token("hf_secret_1234", "someone")
+    hub.error = None
+    body = client.get(url)
+    assert body.json()["access"] is True and body.json()["token"]["account"] == "someone"
+    assert "secret" not in body.text
+    assert hub.calls[-1]["token"] == "hf_secret_1234"
+
+    hub.error = RepositoryNotFoundError("x", response=reply)
+    assert client.get(url).status_code == 404

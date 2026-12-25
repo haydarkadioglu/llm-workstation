@@ -73,5 +73,5 @@ def friendly_error(message: str, token: Optional[str]) -> str:
     if not any(mark in lower for mark in ("401", "403", "gated", "restricted", "unauthorized")):
         return message
     if token:
-        return "Your Hugging Face token has no access to this model. Open the model's page and accept its terms."
+        return "Your Hugging Face token has no access to this model. Open the model's Hugging Face page and accept its terms with the same account."
     return "This model needs a Hugging Face token. Add one in Settings, then load it again."

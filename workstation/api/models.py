@@ -1,10 +1,10 @@
 import threading
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
 from fastapi import APIRouter, HTTPException, Request
 from huggingface_hub import HfApi
 from huggingface_hub.errors import HfHubHTTPError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import secrets, speeds
 from ..engine.base import GenerationParams
@@ -22,7 +22,7 @@ class LoadPayload(BaseModel):
     hf_token: Optional[str] = None
     model_type: str = "text"
     n_ctx: Optional[int] = None
-    n_gpu_layers: Optional[int] = None
+    gpu_share: Optional[Union[Literal["auto"], Annotated[int, Field(ge=0, le=100)]]] = None
     precision: Optional[Literal["auto", "4", "8", "16"]] = None
 
 
@@ -70,7 +70,7 @@ def load_model(payload: LoadPayload, request: Request):
         raise HTTPException(status_code=400, detail=str(err))
     if source.needs_file_choice and payload.model_type == "text":
         return {"choose_file": source.model_id}
-    chosen = {"n_ctx": payload.n_ctx, "n_gpu_layers": payload.n_gpu_layers, "precision": payload.precision}
+    chosen = {"n_ctx": payload.n_ctx, "gpu_share": payload.gpu_share, "precision": payload.precision}
     options = {k: v for k, v in chosen.items() if v is not None}
     threading.Thread(
         target=request.app.state.manager.load,

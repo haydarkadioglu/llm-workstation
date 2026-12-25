@@ -10,7 +10,7 @@ from ..hub import cache
 from ..hub.download import DownloadStopped, run_download
 from ..hub.source import is_url, parse_model_source
 from ..secrets import friendly_error, resolve_token
-from ..telemetry import free_vram_mb
+from ..telemetry import free_ram_mb, free_vram_each_mb
 from .base import ChatBackend, GenerationParams, Message, Usage
 
 SETTINGS_FILE = DATA_DIR / "model_settings.json"
@@ -186,7 +186,6 @@ class ModelManager:
 
     def _load_chat(self, model_id: str, token: Optional[str], options: dict) -> ChatBackend:
         n_ctx = options.get("n_ctx")
-        n_gpu_layers = options.get("n_gpu_layers", -1)
         lower = model_id.lower()
         linked = is_url(model_id)
 
@@ -199,7 +198,7 @@ class ModelManager:
                 result = self._download("url" if linked else "gguf", model_id, token)
                 path, size_mb = result["path"], result["size_mb"]
             self.status = "Loading GGUF into memory..."
-            return GgufBackend(path, n_ctx, n_gpu_layers, free_vram_mb(), size_mb)
+            return GgufBackend(path, n_ctx, options.get("gpu_share", "auto"), free_vram_each_mb(), free_ram_mb(), size_mb)
 
         if "-gguf" in lower:
             raise ValueError("GGUF repos hold several files. Link to one, or use org/repo/model-Q4_K_M.gguf")
@@ -279,6 +278,7 @@ class ModelManager:
             "error_message": self.error_message,
             "tokens_per_sec": self.tokens_per_sec,
             "precision": self.backend.precision if self.backend else "",
+            "device": self.backend.device if self.backend else "",
             "speed_note": self.backend.note if self.backend else "",
             "supports_tools": bool(caps and caps.tools),
             "is_vision": bool(caps and caps.vision),

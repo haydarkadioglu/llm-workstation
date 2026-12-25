@@ -1,7 +1,7 @@
 import os
 import platform
 import shutil
-from typing import Optional
+from typing import List, Optional
 
 import psutil
 
@@ -39,9 +39,16 @@ def _gpus() -> list:
     return gpus
 
 
+def free_vram_each_mb() -> List[float]:
+    return [g["total_vram"] - g["used_vram"] for g in _gpus()]
+
+
 def free_vram_mb() -> Optional[float]:
-    gpus = _gpus()
-    return max((g["total_vram"] - g["used_vram"] for g in gpus), default=None)
+    return max(free_vram_each_mb(), default=None)
+
+
+def free_ram_mb() -> float:
+    return psutil.virtual_memory().available / (1024 ** 2)
 
 
 def get_system_telemetry() -> dict:

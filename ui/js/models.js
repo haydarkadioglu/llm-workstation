@@ -36,6 +36,7 @@ function renderStats(t) {
   cards.push(stat("RAM", `${system.ram_used_gb} / ${system.ram_total_gb} GB`, system.ram_pct));
   cards.push(stat("Disk free", `${system.disk.free_gb} GB`, system.disk.pct));
   cards.push(stat("Speed", `${t.tokens_per_sec} tok/s`));
+  if (t.device) cards.push(stat("Runs on", t.device));
   if (t.context_length) cards.push(stat("Context size", t.context_length.toLocaleString()));
   $("stats").replaceChildren(...cards);
   $("speedNote").textContent = t.speed_note;
@@ -265,8 +266,32 @@ async function fillSavedSettings() {
   if (!id) return;
   const saved = await api.get(`/api/model/settings?model_id=${encodeURIComponent(id)}`).catch(() => ({}));
   $("loadCtx").value = saved.n_ctx ?? "";
-  $("loadGpu").value = saved.n_gpu_layers ?? "";
+  fillPlace(saved.gpu_share ?? "auto");
   $("loadPrecision").value = saved.precision ?? "auto";
+  syncLoadForm();
+}
+
+function fillPlace(share) {
+  const custom = ![0, 100, "auto"].includes(share);
+  $("loadPlace").value = custom ? "custom" : String(share);
+  if (custom) $("loadShare").value = share;
+}
+
+function chosenPlace() {
+  const place = $("loadPlace").value;
+  if (place === "auto") return place;
+  return Number(place === "custom" ? $("loadShare").value : place);
+}
+
+function loadHint(gguf, hasGpu) {
+  if (!gguf) return "16-bit takes about three times the memory of 4-bit. Which one is faster depends on the model and GPU, so measure both below.";
+  if (!hasGpu) return "This machine has no GPU, so the model runs from RAM.";
+  return {
+    auto: "Puts as much of the model on the GPU as fits and runs the rest from RAM.",
+    100: "Fastest, but loading fails when the model is larger than the GPU's memory.",
+    custom: "More on the GPU is faster. Lower it if loading fails or a long chat runs out of memory.",
+    0: "Leaves the GPU free. Answers are much slower.",
+  }[$("loadPlace").value];
 }
 
 /** GGUF files come with their precision, Transformers models get one while loading. */
@@ -274,10 +299,11 @@ function syncLoadForm() {
   const id = $("loadId").value.trim().toLowerCase();
   const gguf = id.split("?")[0].endsWith(".gguf");
   $("loadPrecision").disabled = gguf;
-  $("loadGpu").disabled = Boolean(id) && !gguf;
-  $("loadHint").textContent = gguf
-    ? "A GGUF file already has its precision, shown in its name, such as Q4_K_M. Pick another file for another precision."
-    : "16-bit takes about three times the memory of 4-bit. Which one is faster depends on the model and GPU, so measure both below.";
+  const hasGpu = !telemetry || telemetry.system.gpus.length > 0;
+  $("loadPlace").disabled = !hasGpu || (Boolean(id) && !gguf);
+  $("loadShareRow").classList.toggle("hidden", $("loadPlace").disabled || $("loadPlace").value !== "custom");
+  $("loadShareText").textContent = `${$("loadShare").value}% on the GPU`;
+  $("loadHint").textContent = loadHint(gguf, hasGpu);
 }
 
 export function initModels() {
@@ -286,14 +312,15 @@ export function initModels() {
   $("loadResume").addEventListener("click", controlLoad("resume"));
   $("loadCancel").addEventListener("click", controlLoad("cancel"));
   $("loadId").addEventListener("change", fillSavedSettings);
-  $("loadId").addEventListener("input", syncLoadForm);
+  for (const id of ["loadId", "loadPlace", "loadShare"]) $(id).addEventListener("input", syncLoadForm);
+  onTelemetry(syncLoadForm);
   syncLoadForm();
   $("loadForm").addEventListener("submit", (event) => {
     event.preventDefault();
     const options = {};
     if ($("loadCtx").value) options.n_ctx = Number($("loadCtx").value);
     if (!$("loadPrecision").disabled) options.precision = $("loadPrecision").value;
-    if ($("loadGpu").value && !$("loadGpu").disabled) options.n_gpu_layers = Number($("loadGpu").value);
+    if (!$("loadPlace").disabled) options.gpu_share = chosenPlace();
     loadModel($("loadId").value.trim(), "text", options);
   });
   $("unload").addEventListener("click", () => api.post("/api/model/unload").catch(showError));
