@@ -13,12 +13,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..agent.context import fit_context
+from ..agent.context import MIN_ANSWER_ROOM, ContextOverflow, fit_context
 from ..agent.loop import FAKE_RESULT_MARKERS, TOOL_TEMPERATURE
 from ..agent.tool_format import StreamParser, ToolCall, legacy_messages
 from ..engine.base import GenerationParams, Usage
 from ..engine.manager import ModelManager
-from ..engine.template import text_of
+from ..engine.template import asks_about_image, text_of
 from .chat import ChatMessage
 from .streaming import HEARTBEAT, HEARTBEAT_FRAME, HEARTBEAT_SECONDS, iterate_in_thread, sse
 
@@ -26,7 +26,6 @@ router = APIRouter()
 
 
 DEFAULT_MAX_TOKENS = 4096
-MIN_ANSWER_ROOM = 64
 MUST_CALL = "You must answer with a tool call."
 
 
@@ -131,6 +130,8 @@ def _prepare(manager: ModelManager, req: CompletionRequest) -> Prompt:
     messages = _clean_messages(req.messages)
     params = _params(req, bool(tools))
     capabilities = manager.backend.capabilities
+    if asks_about_image(messages) and not capabilities.vision:
+        raise ApiError(400, "The loaded model cannot see images. Load a vision model.")
     if must_call:
         messages = _append_system(messages, MUST_CALL)
     native = capabilities.tools
@@ -140,12 +141,7 @@ def _prepare(manager: ModelManager, req: CompletionRequest) -> Prompt:
     limit = capabilities.context_length
     fitted, used, _ = fit_context(messages, template_tools, manager.count_tokens, limit, params.max_tokens)
     if used + MIN_ANSWER_ROOM > limit:
-        raise ApiError(
-            400,
-            f"This model's maximum context length is {limit} tokens, but the request needs {used}. "
-            "Send less, or reload the model with a larger context size.",
-            "context_length_exceeded",
-        )
+        raise ApiError(400, str(ContextOverflow(used, limit)), "context_length_exceeded")
     return Prompt(fitted, template_tools, tools, params)
 
 

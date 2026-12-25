@@ -24,6 +24,12 @@ def text_of(content: Any) -> str:
     return "" if content is None else str(content)
 
 
+def asks_about_image(messages: List[Message]) -> bool:
+    """Whether the newest question holds an image, which a text model would silently ignore."""
+    last = next((m for m in reversed(messages) if m["role"] == "user"), None)
+    return bool(last) and isinstance(last["content"], list) and any(p.get("type") == "image_url" for p in last["content"])
+
+
 def _parse_arguments(arguments: Any) -> Any:
     if isinstance(arguments, str):
         try:

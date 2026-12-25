@@ -40,11 +40,13 @@
     <section id="view-chat" class="view chat-layout">
       <aside class="chat-list">
         <button class="primary" id="newChat">New chat</button>
+        <input type="search" id="chatSearch" placeholder="Search chats" aria-label="Search chats">
         <div id="chatList"></div>
       </aside>
 
       <div class="chat-main">
         <div class="chat-tabs" id="chatTabs">
+          <button type="button" class="link" id="chatListToggle" aria-expanded="false">Chats</button>
           <a href="#chat">Conversation</a>
           <a href="#tasks">Tasks <span class="muted" id="taskCount"></span></a>
           <a href="#skills">Skills <span class="muted" id="skillCount"></span></a>
@@ -52,21 +54,18 @@
         <div class="chat-pane" id="pane-chat">
         <div class="messages" id="messages"></div>
         <form class="composer" id="composer">
-          <div class="attachment hidden" id="attachment">
-            <img id="attachmentImg" alt="Attached image">
-            <button type="button" class="link" id="attachmentClear">Remove</button>
-          </div>
+          <div class="attachments" id="attachments"></div>
           <textarea id="input" rows="1" placeholder="Message the model" aria-label="Message"></textarea>
           <div class="composer-row">
             <label class="toggle" title="Let the model use its abilities: web search, MCP tools, tasks and skills">
               <input type="checkbox" id="agentMode"> <span>Tools</span>
               <span class="muted" id="toolCount"></span>
             </label>
-            <button type="button" id="attach">Attach image</button>
-            <input type="file" id="attachInput" accept="image/*" hidden>
+            <button type="button" id="attach" title="Text, code, CSV, PDF, DOCX or an image. You can also drop or paste files.">Attach file</button>
+            <input type="file" id="attachInput" multiple hidden>
             <button type="button" id="toggleParams">Parameters</button>
             <span class="spacer"></span>
-            <span class="muted mono" id="contextMeter"></span>
+            <span class="context-meter hidden" id="contextMeter"><span class="meter"><span id="contextFill"></span></span><span class="muted" id="contextText"></span></span>
             <button type="button" class="danger hidden" id="stop">Stop</button>
             <button type="submit" class="primary" id="send">Send</button>
           </div>
@@ -152,6 +151,7 @@
 
     <section id="view-models" class="view page hidden">
       <div class="grid stats" id="stats"></div>
+      <p class="notice hidden" id="speedNote"></p>
 
       <div class="card">
         <h2>Load a chat model</h2>
@@ -174,6 +174,16 @@
         </label>
         <div class="chips" id="presets"></div>
         <p class="error hidden" id="loadError"></p>
+      </div>
+
+      <div class="card">
+        <div class="server-head">
+          <h2>Measured speed</h2>
+          <span class="spacer"></span>
+          <button type="button" id="speedMeasure">Measure the loaded model</button>
+        </div>
+        <p class="muted">How fast each model has answered on this machine. Every longer answer updates it. Use it to pick a model that is quick enough.</p>
+        <div id="speedList" class="list"></div>
       </div>
 
       <div class="card">

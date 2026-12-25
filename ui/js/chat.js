@@ -1,12 +1,17 @@
 import { $, api, el, newId, readFileAsDataUrl, showError, store, toast } from "./util.js";
 import { finishMarkdown, renderMarkdown } from "./markdown.js";
+import { displayName, onTelemetry } from "./models.js";
 import { requestParams } from "./params.js";
 import { refresh as refreshSkills } from "./skills.js";
 import { openTask } from "./tasks.js";
 
 let chat = blankChat();
 let controller = null;
-let attachment = null;
+let attachments = [];
+let readingFiles = 0;
+let saving = Promise.resolve();
+let telemetry = null;
+const PARTIAL_SAVE_MS = 5000;
 
 function blankChat() {
   return { id: newId(), title: "New chat", updated: 0, messages: [] };
@@ -14,13 +19,23 @@ function blankChat() {
 
 function textOf(content) {
   if (typeof content === "string") return content;
-  return (content || []).filter((p) => p.type === "text").map((p) => p.text).join("");
+  return (content || []).filter((p) => p.type === "text" && !p.file).map((p) => p.text).join("");
 }
 
-function imageOf(content) {
-  if (!Array.isArray(content)) return null;
-  const part = content.find((p) => p.type === "image_url");
-  return part ? part.image_url.url : null;
+function attachmentsOf(content) {
+  if (!Array.isArray(content)) return [];
+  return content.filter((p) => p.type === "image_url" || p.file);
+}
+
+function attachmentView(part, onRemove) {
+  return el(
+    "span",
+    { class: "attached" },
+    part.file
+      ? el("span", {}, `${part.file.name} `, el("span", { class: "muted", textContent: `about ${part.file.tokens.toLocaleString()} tokens` }))
+      : el("img", { src: part.image_url.url, alt: "Attached image" }),
+    onRemove ? el("button", { type: "button", class: "link", textContent: "Remove", onclick: onRemove }) : null,
+  );
 }
 
 /* Rendering */
@@ -89,11 +104,11 @@ function approvalCard(event) {
 
 function userMessage(message, index) {
   const text = textOf(message.content);
-  const image = imageOf(message.content);
+  const parts = attachmentsOf(message.content);
   return el(
     "div",
     { class: "user-msg" },
-    el("div", { class: "bubble" }, image ? el("img", { src: image, alt: "Attached image" }) : null, text),
+    el("div", { class: "bubble" }, ...parts.map((part) => attachmentView(part)), text),
     el(
       "div",
       { class: "msg-actions" },
@@ -104,6 +119,9 @@ function userMessage(message, index) {
         onclick: () => {
           if (controller) return;
           $("input").value = text;
+          attachments = parts;
+          renderAttachments();
+          resizeInput();
           chat.messages.length = index;
           renderChat();
           $("input").focus();
@@ -131,11 +149,68 @@ function appendMarkdown(turn, text) {
   turn.append(node);
 }
 
+function statsRow(message) {
+  const stats = message.stats;
+  const facts = [displayName(stats.model)];
+  if (stats.tokens) facts.push(`${stats.tokens.toLocaleString()} tokens`);
+  if (stats.speed) facts.push(`${stats.speed} tok/s`);
+  if (stats.first) facts.push(`first token ${stats.first} s`);
+  if (stats.finish === "cancelled") facts.push("stopped");
+  const row = el("div", { class: "turn-stats muted" }, el("span", { textContent: facts.filter(Boolean).join(" · ") }));
+  const text = textOf(message.content);
+  if (text) {
+    row.append(
+      el("button", {
+        class: "link",
+        type: "button",
+        textContent: "Copy",
+        onclick: () => navigator.clipboard.writeText(text).then(() => toast("Copied"), () => toast("Could not copy.", "error")),
+      }),
+    );
+  }
+  const nodes = [row];
+  if (stats.finish === "length") {
+    nodes.unshift(el("p", { class: "notice", textContent: "The answer was cut off at the token limit. Raise Max tokens under Parameters, or ask the model to continue." }));
+  }
+  return nodes;
+}
+
+/** An empty chat says whether the model can answer yet, and what to do when it cannot. */
+function renderEmpty() {
+  const node = $("messages").querySelector(".empty");
+  if (!node || !telemetry) return;
+  let key = "ready";
+  if (telemetry.load_state !== "idle") key = telemetry.model_status;
+  else if (telemetry.model_kind !== "text") key = "none";
+  const state = `${key}|${telemetry.current_model}|${telemetry.speed_note}`;
+  if (node.dataset.state === state) return;
+  node.dataset.state = state;
+  if (key === "ready") {
+    node.replaceChildren(
+      el("p", { textContent: "Send a message to start." }),
+      el("p", { class: "muted", textContent: `${displayName(telemetry.current_model)} is ready and remembers ${telemetry.context_length.toLocaleString()} tokens.` }),
+      telemetry.speed_note ? el("p", { class: "muted", textContent: telemetry.speed_note }) : "",
+    );
+  } else if (key === "none") {
+    node.replaceChildren(
+      el("p", { textContent: telemetry.error_message || "No chat model is loaded." }),
+      el("a", { class: "button", href: "#models", textContent: "Choose a model" }),
+    );
+  } else {
+    node.replaceChildren(
+      el("p", { textContent: `${displayName(telemetry.loading_model)} is getting ready.` }),
+      el("p", { class: "muted", textContent: telemetry.model_status }),
+    );
+  }
+}
+
 function renderChat() {
   const box = $("messages");
   box.replaceChildren();
+  showContext(chat.context);
   if (!chat.messages.length) {
-    box.append(el("p", { class: "empty", textContent: "Send a message to start." }));
+    box.append(el("div", { class: "empty", textContent: "Send a message to start." }));
+    renderEmpty();
     return;
   }
   let turn = null;
@@ -166,6 +241,7 @@ function renderChat() {
       cards[call.id] = card;
       turn.append(card.block);
     }
+    if (message.stats) turn.append(...statsRow(message));
   });
   box.scrollTop = box.scrollHeight;
 }
@@ -176,7 +252,10 @@ async function refreshList() {
   const chats = await api.get("/api/chats").catch(() => []);
   const list = $("chatList");
   list.replaceChildren();
-  for (const item of chats) {
+  const wanted = $("chatSearch").value.trim().toLocaleLowerCase();
+  const found = chats.filter((item) => (item.title || "").toLocaleLowerCase().includes(wanted));
+  if (!found.length) list.append(el("p", { class: "muted", textContent: wanted ? "No chat matches." : "Your chats are kept here." }));
+  for (const item of found) {
     list.append(
       el(
         "div",
@@ -185,18 +264,38 @@ async function refreshList() {
         el("button", {
           class: "remove",
           type: "button",
+          textContent: "✎",
+          title: "Rename chat",
+          ariaLabel: `Rename ${item.title}`,
+          onclick: () => renameChat(item),
+        }),
+        el("button", {
+          class: "remove",
+          type: "button",
           textContent: "×",
           title: "Delete chat",
           ariaLabel: `Delete ${item.title}`,
-          onclick: () => removeChat(item.id),
+          onclick: () => removeChat(item),
         }),
       ),
     );
   }
 }
 
+function busy() {
+  if (controller) toast("Stop the answer first, or wait for it to finish.");
+  return Boolean(controller);
+}
+
+function showChatList(open) {
+  $("view-chat").classList.toggle("list-open", open);
+  $("chatListToggle").setAttribute("aria-expanded", String(open));
+}
+
 async function openChat(id) {
-  if (controller) return;
+  if (busy()) return;
+  showChatList(false);
+  location.hash = "chat";
   try {
     chat = await api.get(`/api/chats/${id}`);
     store.set("activeChat", id);
@@ -207,14 +306,25 @@ async function openChat(id) {
   }
 }
 
-async function removeChat(id) {
+async function renameChat(item) {
+  const title = prompt("New name", item.title)?.trim();
+  if (!title) return;
+  if (item.id === chat.id) chat.title = title;
+  await api.post(`/api/chats/${item.id}/title`, { title }).catch(showError);
+  refreshList();
+}
+
+async function removeChat({ id, title }) {
+  if ((id === chat.id && busy()) || !confirm(`Delete "${title}"? This cannot be undone.`)) return;
   await api.del(`/api/chats/${id}`).catch(showError);
   if (id === chat.id) startNewChat();
   else refreshList();
 }
 
 function startNewChat() {
-  if (controller) return;
+  if (busy()) return;
+  showChatList(false);
+  location.hash = "chat";
   chat = blankChat();
   store.set("activeChat", null);
   renderChat();
@@ -222,15 +332,20 @@ function startNewChat() {
   $("input").focus();
 }
 
-async function persist() {
+/** Saves the chat. `partial` is an answer still being written, so closing the page keeps it. */
+async function persist(partial = "") {
   chat.updated = Date.now();
   if (chat.title === "New chat") {
     const first = chat.messages.find((m) => m.role === "user");
-    if (first) chat.title = textOf(first.content).slice(0, 60) || "Image";
+    if (first) chat.title = textOf(first.content).trim().slice(0, 60) || attachmentsOf(first.content)[0]?.file?.name || "Image";
   }
   store.set("activeChat", chat.id);
-  await api.put(`/api/chats/${chat.id}`, chat).catch(showError);
-  refreshList();
+  const saved = partial ? { ...chat, messages: [...chat.messages, { role: "assistant", content: partial }] } : chat;
+  const url = `/api/chats/${chat.id}`;
+  // One at a time, or an earlier partial save could land after the finished answer.
+  saving = saving.then(() => api.put(url, saved)).catch(showError);
+  await saving;
+  if (!partial) refreshList();
 }
 
 /* Generation */
@@ -249,6 +364,29 @@ class TurnView {
     this.thinking = null;
     this.cards = {};
     this.frame = null;
+    this.timer = null;
+    this.saved = Date.now();
+    this.phase = el("p", { class: "phase muted", role: "status" });
+    this.setPhase("Waiting for the model");
+  }
+
+  /** Says what is happening while there is no text to show, with the seconds passing. */
+  setPhase(text) {
+    clearInterval(this.timer);
+    const started = Date.now();
+    const show = () => {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      this.phase.textContent = seconds >= 2 ? `${text}, ${seconds} s` : `${text}...`;
+    };
+    show();
+    this.timer = setInterval(show, 1000);
+    this.turn.append(this.phase);
+    this.scroll();
+  }
+
+  endPhase() {
+    clearInterval(this.timer);
+    this.phase.remove();
   }
 
   scroll() {
@@ -257,6 +395,7 @@ class TurnView {
   }
 
   addToken(text) {
+    this.endPhase();
     this.thinkingDone();
     if (!this.node) {
       this.node = el("div", { class: "md" });
@@ -264,14 +403,20 @@ class TurnView {
       this.text = "";
     }
     this.text += text;
-    this.frame ??= requestAnimationFrame(() => {
+    if (Date.now() - this.saved > PARTIAL_SAVE_MS) {
+      this.saved = Date.now();
+      persist(this.text);
+    }
+    // The whole answer is parsed again each time, so a long one is redrawn less often.
+    this.frame ??= setTimeout(() => {
       this.frame = null;
       if (this.node) renderMarkdown(this.node, this.text);
       this.scroll();
-    });
+    }, this.text.length > 4000 ? 200 : 30);
   }
 
   addThinking(text) {
+    this.endPhase();
     this.thinking ??= thinkingBlock("", true);
     if (!this.thinking.block.isConnected) this.turn.append(this.thinking.block);
     this.thinking.body.textContent += text;
@@ -287,7 +432,7 @@ class TurnView {
 
   endText() {
     if (!this.node) return;
-    cancelAnimationFrame(this.frame);
+    clearTimeout(this.frame);
     this.frame = null;
     renderMarkdown(this.node, this.text);
     finishMarkdown(this.node);
@@ -295,6 +440,7 @@ class TurnView {
   }
 
   addTool(event) {
+    this.endPhase();
     this.thinkingDone();
     this.endText();
     const card = toolCard(event.name, event.arguments);
@@ -306,7 +452,7 @@ class TurnView {
   finishTool(event) {
     const card = this.cards[event.id];
     if (card) finishToolCard(card, event.text, event.is_error, event.ui);
-    this.scroll();
+    this.setPhase("Reading the result");
   }
 
   addApproval(event) {
@@ -314,16 +460,26 @@ class TurnView {
     this.scroll();
   }
 
-  addNote(text) {
-    this.turn.append(el("p", { class: "error", textContent: text }));
+  addDropped() {
+    if (this.dropped) return;
+    this.dropped = true;
+    this.turn.prepend(el("p", { class: "notice", textContent: "This chat is longer than the model can remember, so its oldest messages were left out." }));
+  }
+
+  addNote(text, bad = true) {
+    this.endPhase();
+    this.turn.append(el("p", { class: bad ? "error" : "muted", textContent: text }));
   }
 }
 
-function showContext(event) {
-  const pct = Math.round((event.used / event.limit) * 100);
-  $("contextMeter").textContent = `${event.used} / ${event.limit} (${pct}%)`;
-  $("contextMeter").title = event.dropped ? `${event.dropped} older turns left out to fit` : "Prompt tokens / context size";
-  if (event.dropped) toast(`${event.dropped} older turns were left out to fit the context.`);
+function showContext(context) {
+  $("contextMeter").classList.toggle("hidden", !context);
+  if (!context) return;
+  const pct = Math.min(Math.round((context.used / context.limit) * 100), 100);
+  $("contextFill").style.width = `${pct}%`;
+  $("contextMeter").classList.toggle("full", pct >= 80);
+  $("contextText").textContent = `${context.used.toLocaleString()} / ${context.limit.toLocaleString()}`;
+  $("contextMeter").title = `This chat fills ${pct}% of what the model can remember. When it is full, the oldest messages are left out.`;
 }
 
 function handleEvent(event, view) {
@@ -345,18 +501,47 @@ function handleEvent(event, view) {
       break;
     case "message":
       chat.messages.push(event.message);
-      if (event.message.role === "assistant") view.endText();
+      if (event.message.role === "assistant") {
+        view.endText();
+        view.text = ""; // it is in the history now, a later stop must not add it again
+      }
+      break;
+    case "waiting":
+      view.setPhase("The model is busy with another request");
       break;
     case "context":
-      showContext(event);
+      chat.context = { used: event.used, limit: event.limit };
+      showContext(chat.context);
+      view.setPhase(`Reading ${event.used.toLocaleString()} tokens`);
+      if (event.dropped) view.addDropped();
       break;
     case "error":
       view.addNote(event.message);
       break;
     case "done":
-      if (event.tokens_per_sec) $("contextMeter").textContent += ` · ${event.tokens_per_sec} tok/s`;
+      finishTurn(event, view);
       break;
   }
+}
+
+function finishTurn(event, view) {
+  const last = chat.messages[chat.messages.length - 1];
+  if (chat.context) {
+    chat.context.used = Math.max(chat.context.used, event.prompt_tokens + event.completion_tokens);
+    showContext(chat.context);
+  }
+  if (last?.role !== "assistant") return;
+  last.stats = {
+    model: event.model,
+    tokens: event.completion_tokens,
+    speed: event.tokens_per_sec,
+    first: event.first_token_sec,
+    finish: event.finish_reason,
+  };
+  view.endPhase();
+  if (!textOf(last.content) && !last.tool_calls) view.addNote("The model returned an empty answer. Try again, or load another model.");
+  view.turn.append(...statsRow(last));
+  view.scroll();
 }
 
 async function readEvents(response, view) {
@@ -383,10 +568,19 @@ function historyForModel() {
   }));
 }
 
+/** A stop can land between a tool call and its result, which chat templates reject. */
+function closeOpenCall() {
+  const last = chat.messages[chat.messages.length - 1];
+  for (const call of last?.tool_calls || []) {
+    chat.messages.push({ role: "tool", tool_call_id: call.id, name: call.function.name, content: "Stopped by the user.", is_error: true });
+  }
+}
+
 async function generate() {
   const view = new TurnView();
   controller = new AbortController();
   setBusy(true);
+  persist(); // at once, so the question survives a closed page
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
@@ -400,12 +594,15 @@ async function generate() {
     }
     await readEvents(response, view);
   } catch (err) {
-    if (err.name === "AbortError") {
-      if (view.text) chat.messages.push({ role: "assistant", content: view.text });
-    } else {
-      view.addNote(err.message);
+    const stopped = err.name === "AbortError";
+    if (view.text) {
+      const stats = { model: telemetry?.current_model, finish: stopped ? "cancelled" : "error" };
+      chat.messages.push({ role: "assistant", content: view.text, stats });
     }
+    view.addNote(stopped ? "Stopped." : `${err.message} Use Retry to ask again.`, !stopped);
   }
+  closeOpenCall();
+  view.endPhase();
   view.thinkingDone();
   view.endText();
   controller = null;
@@ -415,14 +612,19 @@ async function generate() {
 
 function send() {
   const text = $("input").value.trim();
-  if (controller || (!text && !attachment)) return;
-  const content = attachment
-    ? [{ type: "text", text }, { type: "image_url", image_url: { url: attachment } }]
-    : text;
-  chat.messages.push({ role: "user", content });
+  if (controller || (!text && !attachments.length)) return;
+  if (readingFiles) return toast("Still reading your file.");
+  // The text stays in the box, so nothing typed is lost.
+  if (telemetry && telemetry.load_state !== "idle") return toast("The model is still loading.");
+  if (telemetry && telemetry.model_kind !== "text") return toast("Load a chat model first, in Chat models.", "error");
+  if (telemetry && !telemetry.is_vision && attachments.some((p) => p.image_url)) {
+    return toast("This model cannot see images. Remove the image or load a vision model.", "error");
+  }
+  chat.messages.push({ role: "user", content: attachments.length ? [{ type: "text", text }, ...attachments] : text });
   $("input").value = "";
   resizeInput();
-  clearAttachment();
+  attachments = [];
+  renderAttachments();
   renderChat();
   generate();
 }
@@ -433,10 +635,69 @@ function resizeInput() {
   input.style.height = `${input.scrollHeight + 2}px`;
 }
 
-function clearAttachment() {
-  attachment = null;
-  $("attachment").classList.add("hidden");
-  $("attachInput").value = "";
+function renderAttachments() {
+  $("attachments").replaceChildren(
+    ...attachments.map((part) =>
+      attachmentView(part, () => {
+        attachments = attachments.filter((p) => p !== part);
+        renderAttachments();
+      }),
+    ),
+    ...(readingFiles ? [el("span", { class: "muted", textContent: "Reading the file..." })] : []),
+  );
+}
+
+async function readAttachment(file) {
+  if (file.type.startsWith("image/")) return { type: "image_url", image_url: { url: await readFileAsDataUrl(file) } };
+  const response = await fetch(`/api/files/extract?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`${file.name}: ${result.detail || "could not be read."}`);
+  const { name, text, tokens } = result;
+  if (telemetry?.context_length && tokens > telemetry.context_length * 0.75) {
+    throw new Error(`${name} has about ${tokens.toLocaleString()} tokens. The model remembers ${telemetry.context_length.toLocaleString()}, so attach a smaller part.`);
+  }
+  return { type: "text", text: `\n\nContents of ${name}:\n${text}\n`, file: { name, tokens } };
+}
+
+async function attach(files) {
+  for (const file of files) {
+    readingFiles += 1;
+    renderAttachments();
+    try {
+      attachments.push(await readAttachment(file));
+    } catch (err) {
+      showError(err);
+    }
+    readingFiles -= 1;
+    renderAttachments();
+  }
+}
+
+function initAttachments() {
+  $("attach").addEventListener("click", () => $("attachInput").click());
+  $("attachInput").addEventListener("change", async (event) => {
+    const files = [...event.target.files];
+    event.target.value = ""; // so the same file can be picked again
+    await attach(files);
+  });
+  $("input").addEventListener("paste", (event) => {
+    if (!event.clipboardData.files.length) return;
+    event.preventDefault();
+    attach([...event.clipboardData.files]);
+  });
+  const pane = $("pane-chat");
+  pane.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    pane.classList.add("dropping");
+  });
+  pane.addEventListener("dragleave", (event) => {
+    if (!pane.contains(event.relatedTarget)) pane.classList.remove("dropping");
+  });
+  pane.addEventListener("drop", (event) => {
+    event.preventDefault();
+    pane.classList.remove("dropping");
+    attach([...event.dataTransfer.files]);
+  });
 }
 
 export async function initChat() {
@@ -453,18 +714,19 @@ export async function initChat() {
   });
   $("stop").addEventListener("click", () => controller?.abort());
   $("newChat").addEventListener("click", startNewChat);
-  $("attach").addEventListener("click", () => $("attachInput").click());
-  $("attachmentClear").addEventListener("click", clearAttachment);
-  $("attachInput").addEventListener("change", async (event) => {
-    const [file] = event.target.files;
-    if (!file) return;
-    attachment = await readFileAsDataUrl(file);
-    $("attachmentImg").src = attachment;
-    $("attachment").classList.remove("hidden");
+  $("chatSearch").addEventListener("input", refreshList);
+  $("chatListToggle").addEventListener("click", () => showChatList(!$("view-chat").classList.contains("list-open")));
+  initAttachments();
+  onTelemetry((next) => {
+    telemetry = next;
+    renderEmpty();
   });
 
   const active = store.get("activeChat", null);
-  if (active) await openChat(active).catch(() => {});
+  if (active) {
+    // It may have been deleted elsewhere, which is no reason for an error on opening the app.
+    chat = await api.get(`/api/chats/${active}`).catch(() => chat);
+  }
   renderChat();
   refreshList();
 }

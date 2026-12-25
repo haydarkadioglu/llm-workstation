@@ -1,4 +1,5 @@
 import threading
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Union
@@ -31,10 +32,35 @@ class Usage:
     completion_tokens: int = 0
     finish_reason: str = "stop"
     tokens_per_sec: float = 0.0
+    first_token_sec: float = 0.0
+
+
+class SpeedMeter:
+    """Times the wait for the first token apart from the writing, since a long prompt
+    would otherwise make a fast model look slow."""
+
+    def __init__(self):
+        self.started = time.perf_counter()
+        self.first: Optional[float] = None
+        self.last = self.started
+
+    def tick(self) -> None:
+        self.last = time.perf_counter()
+        if self.first is None:
+            self.first = self.last
+
+    def usage(self, prompt_tokens: int, completion_tokens: int, finish: str) -> Usage:
+        if self.first is None:
+            return Usage(prompt_tokens, completion_tokens, finish)
+        writing = self.last - self.first
+        speed = (completion_tokens - 1) / writing if writing > 0 and completion_tokens > 1 else 0.0
+        return Usage(prompt_tokens, completion_tokens, finish, round(speed, 2), round(self.first - self.started, 2))
 
 
 class ChatBackend(ABC):
     capabilities: Capabilities
+    device: str = ""
+    note: str = ""  # why this model runs slower than it could
 
     @abstractmethod
     def stream(

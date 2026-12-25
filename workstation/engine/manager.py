@@ -4,6 +4,7 @@ import sys
 import threading
 from typing import Iterator, List, Optional, Union
 
+from .. import speeds
 from ..config import DATA_DIR, read_json, write_json
 from ..hub import cache
 from ..hub.download import DownloadStopped, run_download
@@ -207,7 +208,7 @@ class ModelManager:
 
         path = model_id if os.path.isdir(model_id) else self._download("repo", model_id, token)["path"]
         self.status = "Loading weights into memory..."
-        return HfBackend(path, model_id)
+        return HfBackend(path, model_id, n_ctx)
 
     def stream(
         self,
@@ -233,6 +234,7 @@ class ModelManager:
                     if isinstance(item, Usage):
                         self.tokens_per_sec = item.tokens_per_sec
                         self.last_usage = item
+                        speeds.record(self.model_id, item, self.backend.capabilities.context_length, self.backend.device)
                     yield item
             finally:
                 self._active_cancel = None
@@ -276,6 +278,7 @@ class ModelManager:
             "loading_speed": self.loading_speed,
             "error_message": self.error_message,
             "tokens_per_sec": self.tokens_per_sec,
+            "speed_note": self.backend.note if self.backend else "",
             "supports_tools": bool(caps and caps.tools),
             "is_vision": bool(caps and caps.vision),
             "context_length": caps.context_length if caps else 0,

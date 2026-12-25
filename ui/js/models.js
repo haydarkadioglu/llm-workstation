@@ -44,6 +44,35 @@ function renderStats(t) {
   cards.push(stat("Speed", `${t.tokens_per_sec} tok/s`));
   if (t.context_length) cards.push(stat("Context size", t.context_length.toLocaleString()));
   $("stats").replaceChildren(...cards);
+  $("speedNote").textContent = t.speed_note;
+  $("speedNote").classList.toggle("hidden", !t.speed_note);
+}
+
+function speedRow(speed) {
+  return listItem(
+    displayName(speed.model),
+    el("span", { class: "badge", textContent: speed.device || "?" }),
+    el("span", { class: "muted", textContent: `first token ${speed.first_token_sec} s · ${speed.context_length.toLocaleString()} context` }),
+    el("b", { textContent: `${speed.tokens_per_sec} tok/s` }),
+  );
+}
+
+function renderSpeeds(speeds) {
+  if (speeds.length) $("speedList").replaceChildren(...speeds.map(speedRow));
+  else $("speedList").replaceChildren(el("p", { class: "muted", textContent: "Nothing measured yet. Chat with a model, or measure the loaded one." }));
+}
+
+async function measureSpeed() {
+  const button = $("speedMeasure");
+  button.disabled = true;
+  button.textContent = "Measuring...";
+  await api.post("/api/model/speeds/measure").then(renderSpeeds).catch(showError);
+  button.textContent = "Measure the loaded model";
+  button.disabled = false;
+}
+
+function refreshSpeeds() {
+  api.get("/api/model/speeds").then(renderSpeeds).catch(() => {});
 }
 
 function renderLoadControl(t) {
@@ -127,7 +156,7 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 
-function displayName(modelId) {
+export function displayName(modelId) {
   return (modelId || "").split("?")[0].split(/[\\/]/).pop();
 }
 
@@ -326,5 +355,8 @@ export function initModels() {
   });
   $("unload").addEventListener("click", () => api.post("/api/model/unload").catch(showError));
   $("searchForm").addEventListener("submit", search);
+  $("speedMeasure").addEventListener("click", measureSpeed);
+  window.addEventListener("hashchange", () => location.hash === "#models" && refreshSpeeds());
+  refreshSpeeds();
   poll();
 }

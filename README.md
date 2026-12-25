@@ -106,12 +106,20 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 
 ## Models
 
-- **GGUF** models run through llama.cpp and **Transformers** models load in 4-bit on a GPU. Each uses the chat template shipped with the model.
-- The context size is picked from the model and free VRAM. It can be set per model in the Chat models tab, along with GPU layers, and is remembered.
+- **GGUF** models run through llama.cpp and **Transformers** models load in 16-bit when they fit easily on the GPU, which is faster, and in 4-bit otherwise. Each uses the chat template shipped with the model.
+- The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the Chat models tab, along with GPU layers, and is remembered.
 - Chat models load in **Chat models**, image models in **Image** and video models in **Video**. One model runs at a time, so loading one replaces the current one.
 - When a conversation outgrows the context, the oldest turns are left out and the app says so.
 - Stop really stops generation on the server, and so does closing the page.
 - Split GGUF files download and load as one model.
+
+## Chatting
+
+- **Files.** Attach, drop or paste text, code, CSV, PDF, DOCX and images. The file's text goes into the chat, so it takes up context; the app shows how much and refuses files the model could not hold. Scanned PDFs have no text to read. Images need a vision model.
+- **Progress.** Before the first word you see whether the model is waiting, reading or using a tool, and for how long.
+- **Speed.** Every answer shows its model, tokens per second and the wait for the first token. **Measured speed** in the Chat models tab compares the models you have used, and can measure the loaded one.
+- **Context.** The bar beside Send shows how full the chat is. When it is full, the oldest messages are left out and the chat says so.
+- **History.** Chats are saved as you send and while the answer is written. Closing the page stops the answer but keeps what was written. For work that should go on without the page, use a task. On Colab the chats vanish with the runtime unless you back them up to Drive.
 
 ## Using tools from an MCP server
 

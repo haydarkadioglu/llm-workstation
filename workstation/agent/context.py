@@ -4,6 +4,15 @@ RESPONSE_RESERVE = 0.25
 MIN_RESPONSE_TOKENS = 256
 TOOL_RESULT_SHARE = 0.25
 CHARS_PER_TOKEN = 3
+MIN_ANSWER_ROOM = 64
+
+
+class ContextOverflow(ValueError):
+    def __init__(self, used: int, limit: int):
+        super().__init__(
+            f"This needs {used} tokens and room for an answer, but the model's context holds {limit}. "
+            "Send less, or load the model again with a larger context size."
+        )
 
 
 def clip_tool_result(text: str, context_length: int) -> str:

@@ -131,7 +131,7 @@ def test_empty_skill_is_refused(setup):
 
 def test_large_skills_are_read_on_demand(setup):
     ctx = setup([call("use_skill", name="big"), "done"])
-    ctx.manager.backend.capabilities.context_length = 200
+    ctx.manager.backend.capabilities.context_length = 400
     ctx.skills.save(Skill("big", "A long one.", "x" * 5000))
     events = chat(ctx)
     assert "xxxx" not in system_text(ctx, 0)

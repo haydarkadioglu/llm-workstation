@@ -6,12 +6,15 @@ from huggingface_hub import HfApi
 from huggingface_hub.errors import HfHubHTTPError
 from pydantic import BaseModel
 
-from .. import secrets
+from .. import secrets, speeds
+from ..engine.base import GenerationParams
 from ..engine.manager import saved_model_settings
 from ..hub import cache
 from ..hub.source import parse_model_source
 
 router = APIRouter()
+SPEED_TOKENS = 128
+SPEED_PROMPT = "Write a long, detailed story about a lighthouse keeper."
 
 
 class LoadPayload(BaseModel):
@@ -105,6 +108,23 @@ def unload_model(request: Request):
 @router.get("/api/model/settings")
 def model_settings(model_id: str):
     return saved_model_settings(model_id)
+
+
+@router.get("/api/model/speeds")
+def model_speeds():
+    return speeds.describe()
+
+
+@router.post("/api/model/speeds/measure")
+def measure_speed(request: Request):
+    """The same writing job for every model, so their numbers can be compared."""
+    manager = request.app.state.manager
+    if not manager.backend:
+        raise HTTPException(status_code=503, detail="Load a chat model first.")
+    messages = [{"role": "user", "content": SPEED_PROMPT}]
+    for _ in manager.stream(messages, None, GenerationParams(temperature=0.0, max_tokens=SPEED_TOKENS), threading.Event()):
+        pass
+    return speeds.describe()
 
 
 @router.get("/api/models/cached")
