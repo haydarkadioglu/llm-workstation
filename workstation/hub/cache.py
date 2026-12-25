@@ -10,7 +10,6 @@ from huggingface_hub.utils import filter_repo_objects
 
 from ..config import DATA_DIR
 from ..engine.gguf import parse_gguf_id, shard_names, split_gguf_id
-from ..secrets import resolve_token
 from . import drive
 from .resumable import PARTIAL_SUFFIX, fetch_all, remote_size
 from .source import is_url
@@ -207,23 +206,3 @@ def delete_cached(model_id: str, location: Optional[str] = None) -> bool:
                 shutil.rmtree(repo.repo_path)
             return True
     return False
-
-
-def search_gguf(query: Optional[str]) -> List[dict]:
-    models = HfApi().list_models(search=query or None, filter="gguf", limit=20, sort="downloads")
-    return [{"repo_id": m.id, "downloads": m.downloads or 0, "likes": m.likes or 0} for m in models]
-
-
-def list_gguf_files(repo_id: str) -> List[dict]:
-    files = {}
-    for item in HfApi().list_repo_tree(repo_id, recursive=True, token=resolve_token()):
-        if item.path.endswith(".gguf"):
-            files[item.path] = getattr(item, "size", 0) or 0
-
-    results = []
-    for path in sorted(files):
-        shards = shard_names(path)
-        if path != shards[0]:
-            continue
-        results.append({"filename": path, "size": sum(files.get(s, 0) for s in shards), "parts": len(shards)})
-    return results

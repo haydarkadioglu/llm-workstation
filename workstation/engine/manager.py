@@ -81,7 +81,7 @@ class ModelManager:
         try:
             source = parse_model_source(model_id)
             if kind in ("image", "video") and source.kind != "repo":
-                raise ValueError("GGUF files are chat models. Load this one in Chat models.")
+                raise ValueError("GGUF files are chat models. Load this one in My models.")
         except ValueError as err:
             self.status = "Error loading model"
             self.error_message = str(err)
@@ -208,7 +208,7 @@ class ModelManager:
 
         path = model_id if os.path.isdir(model_id) else self._download("repo", model_id, token)["path"]
         self.status = "Loading weights into memory..."
-        return HfBackend(path, model_id, n_ctx)
+        return HfBackend(path, model_id, n_ctx, options.get("precision", "auto"))
 
     def stream(
         self,
@@ -234,7 +234,7 @@ class ModelManager:
                     if isinstance(item, Usage):
                         self.tokens_per_sec = item.tokens_per_sec
                         self.last_usage = item
-                        speeds.record(self.model_id, item, self.backend.capabilities.context_length, self.backend.device)
+                        speeds.record(self.model_id, item, self.backend)
                     yield item
             finally:
                 self._active_cancel = None
@@ -278,6 +278,7 @@ class ModelManager:
             "loading_speed": self.loading_speed,
             "error_message": self.error_message,
             "tokens_per_sec": self.tokens_per_sec,
+            "precision": self.backend.precision if self.backend else "",
             "speed_note": self.backend.note if self.backend else "",
             "supports_tools": bool(caps and caps.tools),
             "is_vision": bool(caps and caps.vision),

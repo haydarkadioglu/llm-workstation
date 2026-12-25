@@ -60,6 +60,7 @@ class SpeedMeter:
 class ChatBackend(ABC):
     capabilities: Capabilities
     device: str = ""
+    precision: str = ""
     note: str = ""  # why this model runs slower than it could
 
     @abstractmethod

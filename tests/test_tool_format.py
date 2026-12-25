@@ -147,3 +147,40 @@ def test_legacy_messages_rewrite_tool_turns():
     assert out[0]["role"] == "system" and "get_price" in out[0]["content"]
     assert [m["role"] for m in out[1:]] == ["user", "assistant", "user"]
     assert "5" in out[-1]["content"]
+
+
+XML = """<tool_call>
+<function=edit>
+<parameter=path>
+a.py
+</parameter>
+<parameter=text>
+if x < 3:
+    print("<b>")
+</parameter>
+<parameter=line>
+12
+</parameter>
+<parameter=all>
+True
+</parameter>
+</function>
+</tool_call>"""
+EDIT = [{"type": "function", "function": {"name": "edit", "parameters": {"type": "object", "properties": {
+    "path": {"type": "string"}, "text": {"type": "string"}, "line": {"type": "integer"}, "all": {"type": "boolean"},
+}}}}]
+
+
+@pytest.mark.parametrize("size", [1, 7, 500])
+def test_xml_calls_of_newer_qwen_models(size):
+    parser = StreamParser(EDIT)
+    for start in range(0, len(XML), size):
+        parser.feed(XML[start : start + size])
+    parser.finish()
+    assert not parser.errors and parser.calls[0].name == "edit"
+    assert parser.calls[0].arguments == {"path": "a.py", "text": 'if x < 3:\n    print("<b>")', "line": 12, "all": True}
+
+
+def test_cut_off_xml_call_keeps_what_arrived():
+    calls, error = parse_calls("<function=read>\n<parameter=path>\na.py")
+    assert error is None and calls[0].arguments == {"path": "a.py"}

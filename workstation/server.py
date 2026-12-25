@@ -13,6 +13,7 @@ from .agent.approvals import Approvals
 from .agent.chat_tools import APPROVAL_TOOLS, ChatTools
 from .api import chat, drive, files, media, mcp, models, openai, system
 from .api import access as access_api
+from .api import store as store_api
 from .api import skills as skills_api
 from .api import tasks as tasks_api
 from .config import Settings
@@ -86,7 +87,7 @@ def create_app(settings: Settings, registry: McpRegistry = None) -> FastAPI:
         allow_headers=["*"],
     )
     openai.install_error_format(app)
-    for module in (access_api, system, models, drive, chat, files, openai, media, mcp, skills_api, tasks_api):
+    for module in (access_api, system, models, store_api, drive, chat, files, openai, media, mcp, skills_api, tasks_api):
         app.include_router(module.router)
     app.router.routes.extend(mcp_app.routes)
     app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")

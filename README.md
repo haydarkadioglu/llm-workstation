@@ -67,6 +67,12 @@ CMAKE_ARGS="-DGGML_CUDA=on" pip install --force-reinstall --no-cache-dir llama-c
 
 Most models need no token. For gated or private ones, save a Hugging Face token in **Settings**. It is checked first, then stored in `secrets.json` in plain text, and the app never shows it again. Anyone signed in to the app can download with it, so use a read-only token. Without a saved token, `HF_TOKEN` from the environment is used.
 
+## Model store
+
+Type a name and the store searches Hugging Face as you write. It shows only models this app can run, well-known publishers first, and marks what fits your memory. Open a model to compare its versions, read its description and get it. Nothing is listed ahead of time or stored, and models tagged as adult content are left out.
+
+"Fits" is an estimate from the model's size. A brand new model may need a newer `llama-cpp-python` or `transformers` than the one installed.
+
 ## Loading from a link
 
 The model box takes more than names, so you can paste a link:
@@ -106,9 +112,10 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 
 ## Models
 
-- **GGUF** models run through llama.cpp and **Transformers** models load in 16-bit when they fit easily on the GPU, which is faster, and in 4-bit otherwise. Each uses the chat template shipped with the model.
-- The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the Chat models tab, along with GPU layers, and is remembered.
-- Chat models load in **Chat models**, image models in **Image** and video models in **Video**. One model runs at a time, so loading one replaces the current one.
+- **GGUF** models run through llama.cpp and **Transformers** models load in the precision you choose. Each uses the chat template shipped with the model.
+- The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the My models page, along with GPU layers, and is remembered.
+- Find models in the **Model store** or load them by name or link in **My models**. Image and video models also load in their own pages. One model runs at a time, so loading one replaces the current one.
+- **Precision** for Transformers models is yours to pick: 4-bit takes the least memory, 16-bit keeps the full quality, 8-bit sits in between. Auto uses 16-bit when it fits easily and 4-bit otherwise. Your choice is remembered per model, and **Measured speed** lists each precision apart. A GGUF file already has its precision, such as Q4_K_M in its name.
 - When a conversation outgrows the context, the oldest turns are left out and the app says so.
 - Stop really stops generation on the server, and so does closing the page.
 - Split GGUF files download and load as one model.
@@ -117,7 +124,7 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 
 - **Files.** Attach, drop or paste text, code, CSV, PDF, DOCX and images. The file's text goes into the chat, so it takes up context; the app shows how much and refuses files the model could not hold. Scanned PDFs have no text to read. Images need a vision model.
 - **Progress.** Before the first word you see whether the model is waiting, reading or using a tool, and for how long.
-- **Speed.** Every answer shows its model, tokens per second and the wait for the first token. **Measured speed** in the Chat models tab compares the models you have used, and can measure the loaded one.
+- **Speed.** Every answer shows its model, tokens per second and the wait for the first token. **Measured speed** in the My models page compares the models you have used, and can measure the loaded one.
 - **Context.** The bar beside Send shows how full the chat is. When it is full, the oldest messages are left out and the chat says so.
 - **History.** Chats are saved as you send and while the answer is written. Closing the page stops the answer but keeps what was written. For work that should go on without the page, use a task. On Colab the chats vanish with the runtime unless you back them up to Drive.
 
@@ -143,7 +150,7 @@ Then turn on **Tools** in the chat. The model calls tools by itself, sees each r
 
 Tool use depends on the model. Use one trained for function calling, such as official Qwen 2.5, Llama 3.1+ or Mistral releases. Fine-tunes and very small models often invent results or describe a call instead of making it. The status tooltip shows whether a model has native tool support; those without it use a prompt-based fallback, which is weaker.
 
-Recognised call formats are Hermes/Qwen `<tool_call>`, Mistral `[TOOL_CALLS]`, Llama `<|python_tag|>` and plain JSON. Other formats, such as the Pythonic calls of LFM models, are not parsed yet.
+Recognised call formats are Hermes/Qwen `<tool_call>` with JSON or the XML of Qwen 3.5 and later, Mistral `[TOOL_CALLS]`, Llama `<|python_tag|>` and plain JSON. Other formats, such as the Pythonic calls of LFM models, are not parsed yet.
 
 ## Long tasks
 

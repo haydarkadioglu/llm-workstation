@@ -9,6 +9,7 @@ from PIL import Image
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
+    AutoModelForImageTextToText,
     AutoProcessor,
     AutoTokenizer,
     BitsAndBytesConfig,
@@ -96,42 +97,59 @@ def _fits_unquantized(path: str, config, dtype: torch.dtype) -> bool:
     return 0 < size < torch.cuda.mem_get_info()[0] * FULL_PRECISION_SHARE
 
 
-def _load_weights(path: str, config: AutoConfig):
-    common = dict(trust_remote_code=True)
-    if not torch.cuda.is_available():
-        print("[HF] No GPU found, loading on CPU.")
-        return AutoModelForCausalLM.from_pretrained(path, device_map="cpu", **common)
+PRECISIONS = ("auto", "4", "8", "16")
 
+
+def _quantization(bits: str, dtype: torch.dtype) -> BitsAndBytesConfig:
+    if bits == "8":
+        return BitsAndBytesConfig(load_in_8bit=True)
+    return BitsAndBytesConfig(
+        load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=dtype
+    )
+
+
+def _load_weights(path: str, config: AutoConfig, precision: str = "auto", vision: bool = False) -> tuple:
+    """Returns (model, the precision it really has). A choice the user made is never swapped for another."""
+
+    model_class = AutoModelForImageTextToText if vision else AutoModelForCausalLM
+
+    def load(**kwargs):
+        return model_class.from_pretrained(path, trust_remote_code=True, **kwargs)
+
+    if precision not in PRECISIONS:
+        raise ValueError(f"Precision must be one of {', '.join(PRECISIONS)}.")
     if "quantization_config" in config.to_dict():
-        return AutoModelForCausalLM.from_pretrained(path, device_map="auto", **common)
+        return load(device_map="auto" if torch.cuda.is_available() else "cpu"), "as published"
+    if not torch.cuda.is_available():
+        if precision in ("4", "8"):
+            raise ValueError(f"{precision}-bit needs an NVIDIA GPU. Choose 16-bit or Auto.")
+        print("[HF] No GPU found, loading on CPU.")
+        if precision == "16":
+            return load(device_map="cpu", dtype=torch.bfloat16), "16-bit"
+        return load(device_map="cpu"), "as published"
 
     dtype = _half_precision()
-    if _fits_unquantized(path, config, dtype):
-        try:
-            return AutoModelForCausalLM.from_pretrained(path, device_map="auto", dtype=dtype, **common)
-        except Exception as err:
-            print(f"[HF] 16-bit load failed ({err}), trying 4-bit.")
+    if precision == "16":
+        return load(device_map="auto", dtype=dtype), "16-bit"
+    if precision in ("4", "8"):
+        return load(device_map="auto", quantization_config=_quantization(precision, dtype)), f"{precision}-bit"
 
-    try:
-        quant = BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.float16,
-        )
-        return AutoModelForCausalLM.from_pretrained(path, quantization_config=quant, device_map="auto", **common)
-    except Exception as err:
-        print(f"[HF] 4-bit load failed ({err}), falling back to float16.")
-        return AutoModelForCausalLM.from_pretrained(path, device_map="auto", dtype=torch.float16, **common)
+    order = ("16", "4") if _fits_unquantized(path, config, dtype) else ("4", "16")
+    for bits in order:
+        try:
+            return _load_weights(path, config, bits, vision)
+        except Exception as err:
+            print(f"[HF] {bits}-bit load failed: {err}")
+            failure = err
+    raise failure
 
 
 class HfBackend(ChatBackend):
-    def __init__(self, path: str, model_id: str, n_ctx: Optional[int] = None):
+    def __init__(self, path: str, model_id: str, n_ctx: Optional[int] = None, precision: str = "auto"):
         config = AutoConfig.from_pretrained(path, trust_remote_code=True)
         model_type = (getattr(config, "model_type", "") or "").lower()
-        vision = any(t in model_type for t in VISION_TYPES) or any(
-            t in model_id.lower() for t in ("vision", "-vl-", "llava", "paligemma")
-        )
+        # Newer families see images without saying so in their name.
+        vision = bool(getattr(config, "vision_config", None)) or any(t in model_type for t in VISION_TYPES)
 
         self.processor = None
         if vision:
@@ -147,7 +165,7 @@ class HfBackend(ChatBackend):
         if not self.tokenizer.chat_template:
             self.tokenizer.chat_template = CHATML_TEMPLATE
 
-        self.model = _load_weights(path, config)
+        self.model, self.precision = _load_weights(path, config, precision, vision)
         template = self.tokenizer.chat_template
         if isinstance(template, dict):
             template = "".join(template.values())

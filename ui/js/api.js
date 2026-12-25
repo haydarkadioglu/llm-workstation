@@ -92,7 +92,7 @@ export function onApiTelemetry(telemetry) {
   $("apiLocalHint").classList.toggle("hidden", !local);
   $("apiModel").textContent = state.model
     ? `${state.model}, ${state.context.toLocaleString()} tokens of context.`
-    : "No chat model is loaded, so requests fail until you load one in Chat models.";
+    : "No chat model is loaded, so requests fail until you load one in My models.";
   // Coding agents send several thousand tokens of instructions before the first question.
   $("apiContextHint").classList.toggle("hidden", !state.model || state.context >= 16384);
   renderSnippet();

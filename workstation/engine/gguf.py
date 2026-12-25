@@ -6,6 +6,7 @@ from .base import Capabilities, ChatBackend, GenerationParams, Message, SpeedMet
 from .template import CHATML_TEMPLATE, ChatRenderer, normalize_messages, supports_tools
 
 MIN_CTX = 2048
+QUANT_RE = re.compile(r"(?<![a-z0-9])(i?q\d(?:_[a-z0-9]+)*|bf16|fp?16|f32)(?![a-z0-9])", re.IGNORECASE)
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
@@ -40,6 +41,12 @@ def default_n_ctx(train_ctx: int, free_vram_mb: Optional[float], file_size_mb: f
         spare = free_vram_mb - file_size_mb
         budget = 32768 if spare > 8000 else 16384 if spare > 3000 else 8192
     return max(MIN_CTX, min(train_ctx or budget, budget))
+
+
+def quant_name(filename: str) -> str:
+    """'model-Q4_K_M.gguf' -> 'Q4_K_M'. Empty when the name does not say."""
+    matches = QUANT_RE.findall(re.split(r"[\\/]", filename)[-1])
+    return matches[-1].upper() if matches else ""
 
 
 def _templates_from_metadata(metadata: Dict[str, str]) -> Dict[str, str]:
@@ -80,6 +87,7 @@ class GgufBackend(ChatBackend):
             raise RuntimeError(f"Could not allocate a context for this model: {last_error}")
 
         offloads = llama_cpp.llama_supports_gpu_offload() and n_gpu_layers != 0
+        self.precision = quant_name(path)
         self.device = "GPU" if offloads and free_vram_mb is not None else "CPU"
         if free_vram_mb is not None and not llama_cpp.llama_supports_gpu_offload():
             self.note = (

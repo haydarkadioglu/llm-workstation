@@ -194,7 +194,7 @@ function renderEmpty() {
   } else if (key === "none") {
     node.replaceChildren(
       el("p", { textContent: telemetry.error_message || "No chat model is loaded." }),
-      el("a", { class: "button", href: "#models", textContent: "Choose a model" }),
+      el("a", { class: "button", href: "#store", textContent: "Choose a model" }),
     );
   } else {
     node.replaceChildren(
@@ -248,6 +248,14 @@ function renderChat() {
 
 /* Sidebar */
 
+function ageGroup(time) {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  const days = Math.ceil((midnight - time) / 86400000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return days <= 7 ? "Last 7 days" : "Older";
+}
+
 async function refreshList() {
   const chats = await api.get("/api/chats").catch(() => []);
   const list = $("chatList");
@@ -255,7 +263,12 @@ async function refreshList() {
   const wanted = $("chatSearch").value.trim().toLocaleLowerCase();
   const found = chats.filter((item) => (item.title || "").toLocaleLowerCase().includes(wanted));
   if (!found.length) list.append(el("p", { class: "muted", textContent: wanted ? "No chat matches." : "Your chats are kept here." }));
+  let group = "";
   for (const item of found) {
+    if (ageGroup(item.updated) !== group) {
+      group = ageGroup(item.updated);
+      list.append(el("h3", { textContent: group }));
+    }
     list.append(
       el(
         "div",
@@ -287,14 +300,13 @@ function busy() {
   return Boolean(controller);
 }
 
-function showChatList(open) {
-  $("view-chat").classList.toggle("list-open", open);
-  $("chatListToggle").setAttribute("aria-expanded", String(open));
+function closeMenu() {
+  document.body.classList.remove("menu-open");
 }
 
 async function openChat(id) {
   if (busy()) return;
-  showChatList(false);
+  closeMenu();
   location.hash = "chat";
   try {
     chat = await api.get(`/api/chats/${id}`);
@@ -323,7 +335,7 @@ async function removeChat({ id, title }) {
 
 function startNewChat() {
   if (busy()) return;
-  showChatList(false);
+  closeMenu();
   location.hash = "chat";
   chat = blankChat();
   store.set("activeChat", null);
@@ -616,7 +628,7 @@ function send() {
   if (readingFiles) return toast("Still reading your file.");
   // The text stays in the box, so nothing typed is lost.
   if (telemetry && telemetry.load_state !== "idle") return toast("The model is still loading.");
-  if (telemetry && telemetry.model_kind !== "text") return toast("Load a chat model first, in Chat models.", "error");
+  if (telemetry && telemetry.model_kind !== "text") return toast("Load a chat model first, from the Model store.", "error");
   if (telemetry && !telemetry.is_vision && attachments.some((p) => p.image_url)) {
     return toast("This model cannot see images. Remove the image or load a vision model.", "error");
   }
@@ -715,7 +727,6 @@ export async function initChat() {
   $("stop").addEventListener("click", () => controller?.abort());
   $("newChat").addEventListener("click", startNewChat);
   $("chatSearch").addEventListener("input", refreshList);
-  $("chatListToggle").addEventListener("click", () => showChatList(!$("view-chat").classList.contains("list-open")));
   initAttachments();
   onTelemetry((next) => {
     telemetry = next;

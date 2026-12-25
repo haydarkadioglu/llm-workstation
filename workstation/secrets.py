@@ -65,6 +65,11 @@ def token_status() -> dict:
 def friendly_error(message: str, token: Optional[str]) -> str:
     """Turn a gated repo failure into the step that fixes it."""
     lower = message.lower()
+    if "failed to load model from file" in lower:
+        return (
+            "llama.cpp could not read this model. It may be newer than the installed version: "
+            "run pip install -U llama-cpp-python and start again, or pick another model."
+        )
     if not any(mark in lower for mark in ("401", "403", "gated", "restricted", "unauthorized")):
         return message
     if token:

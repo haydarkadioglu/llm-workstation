@@ -1,11 +1,5 @@
-import { $, api, el, formatSize, showError, store, toast } from "./util.js";
-
-const PRESETS = [
-  ["Qwen 2.5 1.5B", "Qwen/Qwen2.5-1.5B-Instruct"],
-  ["Qwen 2.5 0.5B", "Qwen/Qwen2.5-0.5B-Instruct"],
-  ["Qwen2 VL 2B (vision)", "Qwen/Qwen2-VL-2B-Instruct"],
-  ["Qwen 2.5 1.5B GGUF", "Qwen/Qwen2.5-1.5B-Instruct-GGUF/qwen2.5-1.5b-instruct-q4_k_m.gguf"],
-];
+import { openStoreModel, showShelf } from "./store.js";
+import { $, api, el, showError, store, toast } from "./util.js";
 
 const MEDIA_PRESETS = {
   image: [
@@ -51,6 +45,7 @@ function renderStats(t) {
 function speedRow(speed) {
   return listItem(
     displayName(speed.model),
+    speed.precision ? el("span", { class: "badge", textContent: speed.precision }) : null,
     el("span", { class: "badge", textContent: speed.device || "?" }),
     el("span", { class: "muted", textContent: `first token ${speed.first_token_sec} s · ${speed.context_length.toLocaleString()} context` }),
     el("b", { textContent: `${speed.tokens_per_sec} tok/s` }),
@@ -121,7 +116,7 @@ function renderStatus(t) {
   const name = displayName(t.current_model);
   $("statusText").textContent = loading || failed || !name ? t.model_status : name;
   $("status").title = t.current_model
-    ? `${t.current_model}\n${t.supports_tools ? "Native tool calling" : "Tools use the prompt fallback"}`
+    ? `${t.current_model}${t.precision ? ` (${t.precision})` : ""}\n${t.supports_tools ? "Native tool calling" : "Tools use the prompt fallback"}`
     : t.model_status;
 
   $("loadBar").classList.toggle("hidden", !loading);
@@ -166,9 +161,7 @@ export async function loadModel(modelId, type = "text", options = {}) {
     const body = { model_id: modelId, model_type: type, hf_token: token || null, ...options };
     const result = await api.post("/api/model/load", body);
     if (result.choose_file) {
-      location.hash = "models";
-      toast("Pick one of this repo's files");
-      showFiles(result.choose_file);
+      openStoreModel(result.choose_file);
       return;
     }
     toast(`Loading ${displayName(modelId)}`);
@@ -206,7 +199,7 @@ export async function refreshCached() {
 
 function fillCached(list, models, type) {
   list.replaceChildren();
-  if (!models.length) list.append(el("p", { class: "muted", textContent: "Nothing downloaded yet." }));
+  if (!models.length) list.append(el("p", { class: "muted" }, "Nothing downloaded yet. ", el("a", { href: "#store", textContent: "Browse the store" })));
   for (const model of models) {
     list.append(
       listItem(
@@ -260,64 +253,11 @@ function buildMediaLoader(card) {
       ...MEDIA_PRESETS[kind].map(([label, id]) =>
         el("button", { type: "button", textContent: label, onclick: () => (input.value = id) }),
       ),
+      el("button", { type: "button", textContent: "More in the store", onclick: () => showShelf(kind) }),
     ),
     el("h3", { class: "section-gap", textContent: "Downloaded" }),
     el("div", { class: "list", id: `cached-${kind}` }),
   );
-}
-
-function fitBadge(size) {
-  const gpu = telemetry?.system.gpus[0];
-  if (!gpu) return null;
-  const free = (gpu.total_vram - gpu.used_vram) * 1024 ** 2;
-  const needed = size * 1.2;
-  if (needed < free) return el("span", { class: "badge ok", textContent: "Fits in VRAM" });
-  if (needed < gpu.total_vram * 1024 ** 2) return el("span", { class: "badge warn", textContent: "Unload first" });
-  return el("span", { class: "badge bad", textContent: "Too big for VRAM" });
-}
-
-async function showFiles(repoId) {
-  const box = $("searchFiles");
-  box.replaceChildren(el("p", { class: "muted", textContent: "Loading files..." }));
-  try {
-    const { files } = await api.get(`/api/hf/repo_files?repo_id=${encodeURIComponent(repoId)}`);
-    box.replaceChildren(
-      ...files.map((file) =>
-        listItem(
-          file.filename,
-          file.parts > 1 ? el("span", { class: "badge", textContent: `${file.parts} parts` }) : null,
-          el("span", { class: "muted", textContent: formatSize(file.size) }),
-          fitBadge(file.size),
-          el("button", { type: "button", textContent: "Load", onclick: () => loadModel(`${repoId}/${file.filename}`) }),
-        ),
-      ),
-    );
-    if (!files.length) box.replaceChildren(el("p", { class: "muted", textContent: "No GGUF files in this repo." }));
-  } catch (err) {
-    box.replaceChildren(el("p", { class: "error", textContent: err.message }));
-  }
-}
-
-async function search(event) {
-  event.preventDefault();
-  const box = $("searchRepos");
-  box.replaceChildren(el("p", { class: "muted", textContent: "Searching..." }));
-  $("searchFiles").replaceChildren();
-  try {
-    const { models } = await api.get(`/api/hf/search?query=${encodeURIComponent($("searchInput").value)}`);
-    box.replaceChildren(
-      ...models.map((model) =>
-        listItem(
-          model.repo_id,
-          el("span", { class: "muted", textContent: model.downloads.toLocaleString() }),
-          el("button", { type: "button", textContent: "Files", onclick: () => showFiles(model.repo_id) }),
-        ),
-      ),
-    );
-    if (!models.length) box.replaceChildren(el("p", { class: "muted", textContent: "No models found." }));
-  } catch (err) {
-    box.replaceChildren(el("p", { class: "error", textContent: err.message }));
-  }
 }
 
 async function fillSavedSettings() {
@@ -326,6 +266,18 @@ async function fillSavedSettings() {
   const saved = await api.get(`/api/model/settings?model_id=${encodeURIComponent(id)}`).catch(() => ({}));
   $("loadCtx").value = saved.n_ctx ?? "";
   $("loadGpu").value = saved.n_gpu_layers ?? "";
+  $("loadPrecision").value = saved.precision ?? "auto";
+}
+
+/** GGUF files come with their precision, Transformers models get one while loading. */
+function syncLoadForm() {
+  const id = $("loadId").value.trim().toLowerCase();
+  const gguf = id.split("?")[0].endsWith(".gguf");
+  $("loadPrecision").disabled = gguf;
+  $("loadGpu").disabled = Boolean(id) && !gguf;
+  $("loadHint").textContent = gguf
+    ? "A GGUF file already has its precision, shown in its name, such as Q4_K_M. Pick another file for another precision."
+    : "16-bit takes about three times the memory of 4-bit. Which one is faster depends on the model and GPU, so measure both below.";
 }
 
 export function initModels() {
@@ -333,28 +285,18 @@ export function initModels() {
   $("loadPause").addEventListener("click", controlLoad("pause"));
   $("loadResume").addEventListener("click", controlLoad("resume"));
   $("loadCancel").addEventListener("click", controlLoad("cancel"));
-  for (const [label, id] of PRESETS) {
-    $("presets").append(
-      el("button", {
-        type: "button",
-        textContent: label,
-        onclick: () => {
-          $("loadId").value = id;
-          fillSavedSettings();
-        },
-      }),
-    );
-  }
   $("loadId").addEventListener("change", fillSavedSettings);
+  $("loadId").addEventListener("input", syncLoadForm);
+  syncLoadForm();
   $("loadForm").addEventListener("submit", (event) => {
     event.preventDefault();
     const options = {};
     if ($("loadCtx").value) options.n_ctx = Number($("loadCtx").value);
-    if ($("loadGpu").value) options.n_gpu_layers = Number($("loadGpu").value);
+    if (!$("loadPrecision").disabled) options.precision = $("loadPrecision").value;
+    if ($("loadGpu").value && !$("loadGpu").disabled) options.n_gpu_layers = Number($("loadGpu").value);
     loadModel($("loadId").value.trim(), "text", options);
   });
   $("unload").addEventListener("click", () => api.post("/api/model/unload").catch(showError));
-  $("searchForm").addEventListener("submit", search);
   $("speedMeasure").addEventListener("click", measureSpeed);
   window.addEventListener("hashchange", () => location.hash === "#models" && refreshSpeeds());
   refreshSpeeds();

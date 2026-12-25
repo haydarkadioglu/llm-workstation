@@ -14,6 +14,9 @@ TOOL_GUIDANCE = (
     "If one call depends on another's result, make them one at a time. "
     "If no tool is relevant, just answer normally."
 )
+# Qwen 3.5 and later: <function=name><parameter=key>value</parameter></function>
+XML_CALL = re.compile(r"<function=([^>\s]+)\s*>(.*?)(?:</function>|\Z)", re.DOTALL)
+XML_PARAMETER = re.compile(r"<parameter=([^>\s]+)\s*>\n?(.*?)\n?(?:</parameter>|(?=<parameter=)|\Z)", re.DOTALL)
 FENCED_JSON = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
@@ -88,6 +91,8 @@ def _decode_values(text: str) -> List[Any]:
 def parse_calls(text: str) -> Tuple[List[ToolCall], Optional[str]]:
     """Parse a tool call payload. Returns (calls, error when it is broken JSON)."""
     text = _strip_fence(text)
+    if text.startswith("<function="):
+        return [ToolCall(_new_id(), name, dict(XML_PARAMETER.findall(body))) for name, body in XML_CALL.findall(text)], None
     try:
         items = _decode_values(text)
     except ValueError:
@@ -98,6 +103,21 @@ def parse_calls(text: str) -> Tuple[List[ToolCall], Optional[str]]:
     return [call for call in map(_to_call, items) if call], None
 
 
+def _match_types(arguments: dict, schema: dict) -> dict:
+    """XML calls carry only text, so numbers, flags and lists are read as the tool declares them."""
+    out = {}
+    for key, value in arguments.items():
+        wanted = (schema.get("properties") or {}).get(key, {}).get("type", "string")
+        kinds = wanted if isinstance(wanted, list) else [wanted]
+        if isinstance(value, str) and "string" not in kinds:
+            try:
+                value = json.loads(value.strip().lower() if kinds == ["boolean"] else value)
+            except ValueError:
+                pass  # the tool's own check explains it better
+        out[key] = value
+    return out
+
+
 class StreamParser:
     """Splits a model's token stream into text, thinking and tool calls.
 
@@ -106,7 +126,8 @@ class StreamParser:
     """
 
     def __init__(self, tools: Optional[List[dict]] = None):
-        self.tool_names = {t["function"]["name"] for t in tools or []}
+        self.schemas = {t["function"]["name"]: t["function"].get("parameters") or {} for t in tools or []}
+        self.tool_names = set(self.schemas)
         self.detect_tools = bool(tools)
         self.buffer = ""
         self.text = ""
@@ -127,6 +148,9 @@ class StreamParser:
         calls, error = parse_calls(payload)
         if error:
             self.errors.append(error)
+        if payload.lstrip().startswith("<function="):
+            for call in calls:
+                call.arguments = _match_types(call.arguments, self.schemas.get(call.name, {}))
         self.calls.extend(calls)
 
     def _partial_tail(self, openers: List[str]) -> int:

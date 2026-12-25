@@ -105,14 +105,25 @@ def test_waiting_for_the_first_token_does_not_count_as_writing(monkeypatch):
     assert usage.first_token_sec == 10.0 and usage.tokens_per_sec == 10.0
 
 
+def backend(device, precision="4-bit"):
+    return SimpleNamespace(device=device, precision=precision, capabilities=SimpleNamespace(context_length=4096))
+
+
+def test_precisions_are_measured_apart(tmp_path, monkeypatch):
+    monkeypatch.setattr(speeds, "SPEEDS_FILE", tmp_path / "speeds.json")
+    for precision, speed in (("4-bit", 20.0), ("16-bit", 40.0)):
+        speeds.record("m", Usage(5, 50, "stop", speed, 1.0), backend("GPU", precision))
+    assert [(s["model"], s["precision"]) for s in speeds.describe()] == [("m", "16-bit"), ("m", "4-bit")]
+
+
 def test_speeds_are_kept_per_model_and_device(tmp_path, monkeypatch):
     monkeypatch.setattr(speeds, "SPEEDS_FILE", tmp_path / "speeds.json")
-    speeds.record("slow", Usage(5, 50, "stop", 10.0, 1.0), 4096, "GPU")
-    speeds.record("fast", Usage(5, 50, "stop", 90.0, 0.1), 4096, "GPU")
-    speeds.record("fast", Usage(5, 3, "stop", 1.0, 0.1), 4096, "GPU")
+    speeds.record("slow", Usage(5, 50, "stop", 10.0, 1.0), backend("GPU"))
+    speeds.record("fast", Usage(5, 50, "stop", 90.0, 0.1), backend("GPU"))
+    speeds.record("fast", Usage(5, 3, "stop", 1.0, 0.1), backend("GPU"))
     assert [s["model"] for s in speeds.describe()] == ["fast", "slow"]
     assert speeds.describe()[0]["tokens_per_sec"] == 90.0
-    speeds.record("fast", Usage(5, 50, "stop", 4.0, 2.0), 4096, "CPU")
+    speeds.record("fast", Usage(5, 50, "stop", 4.0, 2.0), backend("CPU"))
     assert speeds.describe()[1]["tokens_per_sec"] == 4.0
 
 

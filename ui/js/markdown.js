@@ -6,6 +6,21 @@ export function renderMarkdown(node, text) {
   node.innerHTML = DOMPurify.sanitize(marked.parse(text));
 }
 
+const FOREIGN = {
+  FORBID_TAGS: ["img", "picture", "svg", "video", "audio", "iframe", "form", "input", "button", "style"],
+  FORBID_ATTR: ["style", "class", "id"],
+};
+
+/** For text by strangers: nothing loads from their servers, and nothing can pose as this app. */
+export function renderForeignMarkdown(node, text) {
+  node.innerHTML = DOMPurify.sanitize(marked.parse(text), FOREIGN);
+  for (const link of node.querySelectorAll("a")) {
+    if (!/^https?:/i.test(link.getAttribute("href") || "")) link.removeAttribute("href");
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+}
+
 /* Highlighting is too slow to rerun on every token, so it happens when a block is finished. */
 export function finishMarkdown(node) {
   for (const pre of node.querySelectorAll("pre")) {

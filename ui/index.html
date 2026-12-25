@@ -11,22 +11,43 @@
   <script type="module" src="js/main.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <strong class="brand">LLM Workstation</strong>
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <strong class="brand">LLM Workstation</strong>
+      <button type="button" class="icon" id="sideHide" title="Hide the sidebar" aria-label="Hide the sidebar">«</button>
+    </div>
+    <button type="button" class="primary" id="newChat">New chat</button>
     <nav id="nav" aria-label="Sections">
       <a href="#chat">Chat</a>
-      <a href="#models">Chat models</a>
-      <a href="#mcp">MCP</a>
+      <a href="#image">Images</a>
+      <a href="#video">Videos</a>
+      <h2>Models</h2>
+      <a href="#store">Model store</a>
+      <a href="#models">My models</a>
+      <h2>Connections</h2>
+      <a href="#mcp">MCP tools</a>
       <a href="#api">API</a>
-      <a href="#image">Image</a>
-      <a href="#video">Video</a>
-      <a href="#drive">Drive</a>
-      <a href="#settings">Settings</a>
+      <a href="#drive">Google Drive</a>
     </nav>
-    <div class="status" id="status">
-      <span class="dot" id="statusDot"></span>
-      <span id="statusText">Connecting...</span>
+    <section class="side-chats" aria-label="Chats">
+      <h2>Chats</h2>
+      <input type="search" id="chatSearch" placeholder="Search chats" aria-label="Search chats">
+      <div id="chatList"></div>
+    </section>
+    <div class="side-foot">
+      <a class="status" id="status" href="#models">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Connecting...</span>
+      </a>
+      <a href="#settings" id="settingsLink">Settings</a>
     </div>
+  </aside>
+  <div class="side-shade" id="sideShade"></div>
+
+  <div class="content">
+  <header class="menubar">
+    <button type="button" class="icon" id="sideShow" aria-controls="sidebar" aria-label="Show the menu">☰</button>
+    <strong id="pageTitle"></strong>
   </header>
   <div class="progress hidden" id="loadBar"><div id="loadBarFill"></div></div>
   <div class="load-control hidden" id="loadControl">
@@ -38,15 +59,8 @@
 
   <main>
     <section id="view-chat" class="view chat-layout">
-      <aside class="chat-list">
-        <button class="primary" id="newChat">New chat</button>
-        <input type="search" id="chatSearch" placeholder="Search chats" aria-label="Search chats">
-        <div id="chatList"></div>
-      </aside>
-
       <div class="chat-main">
         <div class="chat-tabs" id="chatTabs">
-          <button type="button" class="link" id="chatListToggle" aria-expanded="false">Chats</button>
           <a href="#chat">Conversation</a>
           <a href="#tasks">Tasks <span class="muted" id="taskCount"></span></a>
           <a href="#skills">Skills <span class="muted" id="skillCount"></span></a>
@@ -155,13 +169,21 @@
 
       <div class="card">
         <h2>Load a chat model</h2>
-        <p class="muted">Text models for Chat, Tasks and Skills. Image and video models load in their own tabs. One model runs at a time, so loading a model replaces the current one.</p>
+        <p class="muted">Paste a name or link, or pick one in the <a href="#store">Model store</a>. One model runs at a time, so loading a model replaces the current one.</p>
         <form class="row-form" id="loadForm">
           <label class="grow">Model name or link
             <input id="loadId" placeholder="Qwen/Qwen2.5-1.5B-Instruct, or paste a link to a .gguf file" required>
           </label>
           <label>Context size
             <input type="number" id="loadCtx" placeholder="Auto" min="512" step="512">
+          </label>
+          <label>Precision
+            <select id="loadPrecision">
+              <option value="auto">Auto</option>
+              <option value="4">4-bit, least memory</option>
+              <option value="8">8-bit</option>
+              <option value="16">16-bit, best quality</option>
+            </select>
           </label>
           <label>GPU layers
             <input type="number" id="loadGpu" placeholder="All" min="-1">
@@ -172,7 +194,7 @@
         <label class="save-target hidden">Save downloads to
           <select><option value="local">This machine</option><option value="drive">Google Drive</option></select>
         </label>
-        <div class="chips" id="presets"></div>
+        <p class="muted" id="loadHint"></p>
         <p class="error hidden" id="loadError"></p>
       </div>
 
@@ -187,23 +209,46 @@
       </div>
 
       <div class="card">
-        <h2>Find GGUF models</h2>
-        <form class="row-form" id="searchForm">
-          <label class="grow">Search Hugging Face
-            <input id="searchInput" placeholder="qwen 2.5 gguf">
-          </label>
-          <button>Search</button>
-        </form>
-        <div class="columns">
-          <div id="searchRepos" class="list"></div>
-          <div id="searchFiles" class="list"></div>
-        </div>
-      </div>
-
-      <div class="card">
         <h2>Downloaded</h2>
         <div id="cached" class="list"></div>
       </div>
+    </section>
+
+    <section id="view-store" class="view page hidden">
+      <div class="store-head">
+        <h1>Model store</h1>
+        <p class="muted">Open models from Hugging Face that this app can run. <span id="storeMemory"></span></p>
+        <form class="row-form" id="storeForm">
+          <label class="grow">Search <input type="search" id="storeSearch" placeholder="Search Hugging Face as you type" autocomplete="off"></label>
+          <label>Sort by
+            <select id="storeSort">
+              <option value="downloads">Most downloaded</option>
+              <option value="trending">Trending</option>
+              <option value="likes">Most liked</option>
+              <option value="newest">Newest</option>
+            </select>
+          </label>
+        </form>
+        <div class="chips" id="storeCategories"></div>
+        <p class="muted section-gap" id="storeHint"></p>
+        <div class="store-filters">
+          <label class="toggle"><input type="checkbox" id="storeFits" checked> <span>Hide what is too big for this machine</span></label>
+          <span class="muted" id="storeStatus" role="status"></span>
+        </div>
+      </div>
+      <div class="store-grid" id="storeGrid"></div>
+      <dialog id="storeDialog" aria-labelledby="storeTitle">
+        <div class="server-head">
+          <h2 id="storeTitle"></h2>
+          <span class="spacer"></span>
+          <button type="button" id="storeClose">Close</button>
+        </div>
+        <p class="muted"><span id="storeAuthor"></span> · <a id="storeLink" target="_blank" rel="noopener noreferrer">Open on Hugging Face</a></p>
+        <p class="muted" id="storeFacts"></p>
+        <div id="storeWarnings"></div>
+        <div id="storeChoices"></div>
+        <details class="fold" id="storeAboutFold"><summary>About this model</summary><div class="fold-body md" id="storeAbout"></div></details>
+      </dialog>
     </section>
 
     <section id="view-mcp" class="view page hidden">
@@ -277,7 +322,7 @@
         </div>
         <p id="apiTestResult" class="muted" role="status"></p>
         <p id="apiModel"></p>
-        <p class="muted hidden" id="apiContextHint">Coding agents such as opencode need more room than this. Reload the model in Chat models with a context size of 16384 or more if your memory allows it.</p>
+        <p class="muted hidden" id="apiContextHint">Coding agents such as opencode need more room than this. Reload the model in My models with a context size of 16384 or more if your memory allows it.</p>
         <p class="muted hidden" id="apiLocalHint">This address only works on this machine. Start the app without --no-tunnel to get a public one, or use this machine's network address.</p>
       </div>
       <div class="card">
@@ -416,6 +461,7 @@ drive.mount('/content/drive')</pre>
       </div>
     </section>
   </main>
+  </div>
 
   <dialog id="signIn">
     <form class="stack" id="signInForm">

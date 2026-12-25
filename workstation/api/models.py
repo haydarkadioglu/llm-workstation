@@ -1,5 +1,5 @@
 import threading
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from huggingface_hub import HfApi
@@ -23,6 +23,7 @@ class LoadPayload(BaseModel):
     model_type: str = "text"
     n_ctx: Optional[int] = None
     n_gpu_layers: Optional[int] = None
+    precision: Optional[Literal["auto", "4", "8", "16"]] = None
 
 
 class TokenPayload(BaseModel):
@@ -69,7 +70,8 @@ def load_model(payload: LoadPayload, request: Request):
         raise HTTPException(status_code=400, detail=str(err))
     if source.needs_file_choice and payload.model_type == "text":
         return {"choose_file": source.model_id}
-    options ={k: v for k, v in (("n_ctx", payload.n_ctx), ("n_gpu_layers", payload.n_gpu_layers)) if v is not None}
+    chosen = {"n_ctx": payload.n_ctx, "n_gpu_layers": payload.n_gpu_layers, "precision": payload.precision}
+    options = {k: v for k, v in chosen.items() if v is not None}
     threading.Thread(
         target=request.app.state.manager.load,
         args=(payload.model_id, payload.hf_token, payload.model_type, options),
@@ -143,21 +145,3 @@ def delete_cached_model(payload: DeletePayload, request: Request):
     if not found:
         raise HTTPException(status_code=404, detail=f"'{payload.model_id}' is not in the cache.")
     return {"status": "ok"}
-
-
-@router.get("/api/hf/search")
-def hf_search(query: Optional[str] = None):
-    try:
-        return {"models": cache.search_gguf(query)}
-    except Exception as err:
-        raise HTTPException(status_code=502, detail=str(err))
-
-
-@router.get("/api/hf/repo_files")
-def hf_repo_files(repo_id: str):
-    try:
-        return {"repo_id": repo_id, "files": cache.list_gguf_files(repo_id)}
-    except Exception as err:
-        raise HTTPException(status_code=502, detail=str(err))
-
-
