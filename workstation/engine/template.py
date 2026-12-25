@@ -81,6 +81,7 @@ class ChatRenderer:
         env.globals["raise_exception"] = self._raise
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         self.env = env
+        self.compiled: Dict[str, Any] = {}
 
     @staticmethod
     def _raise(message: str):
@@ -92,7 +93,10 @@ class ChatRenderer:
         return self.templates.get("default") or next(iter(self.templates.values()), CHATML_TEMPLATE)
 
     def render(self, messages: List[Message], tools: Optional[List[dict]] = None) -> str:
-        template = self.env.from_string(self.template_for(tools))
+        source = self.template_for(tools)
+        if source not in self.compiled:  # compiling costs far more than rendering
+            self.compiled[source] = self.env.from_string(source)
+        template = self.compiled[source]
         args = dict(
             tools=tools or None,
             bos_token=self.bos_token,

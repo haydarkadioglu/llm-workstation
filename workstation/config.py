@@ -14,6 +14,10 @@ class Settings:
     port: int = 8000
     model: Optional[str] = DEFAULT_MODEL
     tunnel: bool = True
+    password: Optional[str] = None
+    api_key: Optional[str] = None
+    tunnel_token: Optional[str] = None
+    public_url: Optional[str] = None
 
 
 def read_json(path: Path, default: Any) -> Any:

@@ -159,7 +159,6 @@ async function connect(event) {
 export function renderEndpoints(telemetry) {
   const base = telemetry.cloudflare_url || location.origin;
   const rows = [
-    ["OpenAI API", `${base}/v1`],
     ["MCP endpoint", `${base}/mcp`],
   ];
   $("endpoints").replaceChildren(

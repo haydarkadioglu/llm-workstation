@@ -1,8 +1,17 @@
+import os
+import tempfile
 import threading
 from typing import List
 
 import pytest
 
+# Before any import below reads it, so tests never touch the real data folder.
+os.environ["LLM_WORKSTATION_HOME"] = tempfile.mkdtemp(prefix="lw-tests-")
+for name in ("LLM_WORKSTATION_PASSWORD", "LLM_WORKSTATION_API_KEY"):
+    os.environ.pop(name, None)
+
+from workstation import access
+from workstation.api import access as access_api
 from workstation.engine.base import Capabilities, ChatBackend, Usage
 from workstation.engine.manager import ModelManager
 
@@ -40,3 +49,11 @@ def make_manager():
         return manager
 
     return build
+
+
+@pytest.fixture(autouse=True)
+def signed_in(request, monkeypatch):
+    """TestClient looks like a remote machine. Only the access tests care about that."""
+    if "real_access" not in request.keywords:
+        for module in (access, access_api):
+            monkeypatch.setattr(module, "is_local", lambda host, headers: True)
