@@ -17,6 +17,7 @@
       <a href="#chat">Chat</a>
       <a href="#models">Chat models</a>
       <a href="#mcp">MCP</a>
+      <a href="#api">API</a>
       <a href="#image">Image</a>
       <a href="#video">Video</a>
       <a href="#drive">Drive</a>
@@ -235,7 +236,8 @@
       </div>
       <div id="mcpServers" class="stack"></div>
       <div class="card">
-        <h2>Use this workstation from elsewhere</h2>
+        <h2>Use this workstation as an MCP server</h2>
+        <p class="muted">From another computer, send the header Authorization: Bearer with this app's password. API keys do not work here, because these tools can also load models. To use the model itself elsewhere, see the <a href="#api">API</a> tab.</p>
         <dl class="endpoints" id="endpoints"></dl>
       </div>
       <dialog id="toolDialog">
@@ -252,6 +254,46 @@
           </div>
         </form>
       </dialog>
+    </section>
+
+    <section id="view-api" class="view page hidden">
+      <div class="card">
+        <h2>Use your model from another computer</h2>
+        <p class="muted">The model keeps running here. opencode and other apps that speak the OpenAI API reach it with this address and a key.</p>
+        <div class="row-form">
+          <code class="copy-line grow" id="apiBase"></code>
+          <button type="button" id="apiCopyBase">Copy address</button>
+          <button type="button" id="apiTest">Test the model</button>
+        </div>
+        <p id="apiTestResult" class="muted" role="status"></p>
+        <p id="apiModel"></p>
+        <p class="muted hidden" id="apiContextHint">Coding agents such as opencode need more room than this. Reload the model in Chat models with a context size of 16384 or more if your memory allows it.</p>
+        <p class="muted hidden" id="apiLocalHint">This address only works on this machine. Start the app without --no-tunnel to get a public one, or use this machine's network address.</p>
+      </div>
+      <div class="card">
+        <h2>API keys</h2>
+        <form class="row-form" id="apiKeyForm">
+          <label class="grow">Name
+            <input id="apiKeyName" placeholder="Laptop, opencode" maxlength="60" required>
+          </label>
+          <button class="primary">Create key</button>
+        </form>
+        <div class="approval hidden" id="apiNewKey">
+          <p>Copy this key now. It is not shown again.</p>
+          <div class="row-form">
+            <code class="copy-line grow" id="apiNewKeyValue"></code>
+            <button type="button" id="apiCopyKey">Copy key</button>
+          </div>
+        </div>
+        <div class="list section-gap" id="apiKeys"></div>
+      </div>
+      <div class="card">
+        <h2>Connect an app</h2>
+        <div class="chips" id="apiClients"></div>
+        <p class="muted section-gap" id="apiSnippetHint"></p>
+        <pre class="tool-output" id="apiSnippet"></pre>
+        <div class="section-gap"><button type="button" id="apiCopySnippet">Copy</button></div>
+      </div>
     </section>
 
     <section id="view-image" class="view page hidden">
@@ -348,7 +390,7 @@ drive.mount('/content/drive')</pre>
     <section id="view-settings" class="view page hidden">
       <div class="card">
         <h2>Hugging Face</h2>
-        <p class="muted">Optional. Only gated and private models need a token. It is saved on this server in plain text and never shown again. Anyone with this app's URL can download with it, so use a read-only token.</p>
+        <p class="muted">Optional. Only gated and private models need a token. It is saved on this server in plain text and never shown again. Anyone signed in to this app can download with it, so use a read-only token.</p>
         <p id="hfTokenStatus"></p>
         <form class="row-form" id="hfTokenForm">
           <label class="grow">Access token
@@ -364,6 +406,16 @@ drive.mount('/content/drive')</pre>
       </div>
     </section>
   </main>
+
+  <dialog id="signIn">
+    <form class="stack" id="signInForm">
+      <h2>Sign in</h2>
+      <p class="muted">Open the full link printed in the console, or enter the password from it. It is the part after #access=.</p>
+      <label>Password <input type="password" id="signInPassword" autocomplete="current-password" required></label>
+      <p class="error" id="signInError" role="alert"></p>
+      <div class="row-end"><button class="primary">Sign in</button></div>
+    </form>
+  </dialog>
 
   <div id="toasts" role="status" aria-live="polite"></div>
 </body>

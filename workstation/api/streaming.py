@@ -1,17 +1,25 @@
 import asyncio
 import json
 import threading
-from typing import AsyncIterator, Callable, Iterable
+from typing import AsyncIterator, Callable, Iterable, Optional
 
 _END = object()
+HEARTBEAT = object()
+# Tunnels drop a connection that stays silent, and reading a long prompt can take minutes.
+HEARTBEAT_SECONDS = 15
+HEARTBEAT_FRAME = ": keep-alive\n\n"
 
 
-async def iterate_in_thread(make_iterable: Callable[[], Iterable], cancel: threading.Event) -> AsyncIterator:
+async def iterate_in_thread(
+    make_iterable: Callable[[], Iterable], cancel: threading.Event, heartbeat: Optional[float] = None
+) -> AsyncIterator:
     """Drive a blocking generator on its own thread.
 
     The generator owns the model lock, so it must always run to completion: when the
     client goes away this generator is cancelled, which sets `cancel` and lets the
     worker wind down by itself instead of being abandoned while holding the lock.
+
+    With `heartbeat`, HEARTBEAT is yielded whenever that many seconds pass without an item.
     """
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -29,15 +37,23 @@ async def iterate_in_thread(make_iterable: Callable[[], Iterable], cancel: threa
             put(_END)
 
     threading.Thread(target=worker, daemon=True).start()
+    getter = None
     try:
         while True:
-            item = await queue.get()
+            getter = getter or asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait({getter}, timeout=heartbeat)
+            if not done:
+                yield HEARTBEAT
+                continue
+            item, getter = getter.result(), None
             if item is _END:
                 return
             if isinstance(item, Exception):
                 raise item
             yield item
     finally:
+        if getter:
+            getter.cancel()
         cancel.set()
 
 

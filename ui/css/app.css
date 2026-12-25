@@ -133,6 +133,9 @@ nav a.active { background: var(--surface-2); color: var(--text); font-weight: 60
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .chips button { padding: 3px 9px; font-size: 13px; }
+.chips button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.copy-line { padding: 7px 9px; background: var(--surface-2); border-radius: 6px; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+#apiTestResult { margin-top: 8px; }
 .section-gap { margin-top: 14px; }
 .save-target { max-width: 240px; margin-top: 10px; }
 .folder-link { background: none; border: none; padding: 0; color: var(--accent); text-align: left; white-space: normal; overflow-wrap: anywhere; }
@@ -315,4 +318,9 @@ a.button { padding: 7px 12px; background: var(--surface-2); border: 1px solid va
   .chat-list { display: none; }
   .params { position: fixed; inset: 0 0 0 auto; width: min(300px, 90vw); background: var(--bg); z-index: 5; }
   .columns, .columns.tasks { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 820px) {
+  #apiKeys .list-item { flex-wrap: wrap; }
+  #apiKeys .name { flex-basis: 100%; }
 }

@@ -1,5 +1,6 @@
 import gc
 import os
+import sys
 import threading
 from typing import Iterator, List, Optional, Union
 
@@ -55,13 +56,10 @@ class ModelManager:
         self.model_id = None
         self.last_usage = None
         gc.collect()
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except ImportError:
-            pass
+        # Importing torch takes seconds, and when nothing has loaded it there is no cache to empty.
+        torch = sys.modules.get("torch")
+        if torch and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def _interrupt(self) -> None:
         if self._active_cancel:
@@ -218,9 +216,17 @@ class ModelManager:
         params: GenerationParams,
         cancel: threading.Event,
     ) -> Iterator[Union[str, Usage]]:
-        with self.lock:
+        # A caller that gives up while queued must not start a generation nobody reads.
+        while not self.lock.acquire(timeout=0.2):
+            if cancel.is_set():
+                yield Usage(finish_reason="cancelled")
+                return
+        try:
             if not self.backend:
                 raise RuntimeError("No chat model is loaded.")
+            if cancel.is_set():
+                yield Usage(finish_reason="cancelled")
+                return
             self._active_cancel = cancel
             try:
                 for item in self.backend.stream(messages, tools, params, cancel):
@@ -230,6 +236,8 @@ class ModelManager:
                     yield item
             finally:
                 self._active_cancel = None
+        finally:
+            self.lock.release()
 
     def count_tokens(self, messages: List[Message], tools: Optional[List[dict]] = None) -> int:
         with self.lock:

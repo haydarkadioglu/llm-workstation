@@ -1,4 +1,5 @@
 import os
+import secrets as random
 from pathlib import Path
 from typing import Optional
 
@@ -15,19 +16,32 @@ def saved_token() -> Optional[str]:
     return _read().get("hf_token")
 
 
-def save_token(token: str, account: str) -> None:
-    write_json(SECRETS_FILE, {**_read(), "hf_token": token, "hf_account": account})
+def _write(data: dict) -> None:
+    write_json(SECRETS_FILE, data)
     try:
         Path(SECRETS_FILE).chmod(0o600)
     except OSError:
         pass
 
 
+def save_token(token: str, account: str) -> None:
+    _write({**_read(), "hf_token": token, "hf_account": account})
+
+
+def access_token() -> str:
+    """The token that opens the app from elsewhere. Made once, then kept."""
+    data = _read()
+    if not data.get("access_token"):
+        data["access_token"] = random.token_urlsafe(24)
+        _write(data)
+    return data["access_token"]
+
+
 def clear_token() -> None:
     data = _read()
     data.pop("hf_token", None)
     data.pop("hf_account", None)
-    write_json(SECRETS_FILE, data)
+    _write(data)
 
 
 def resolve_token(explicit: Optional[str] = None) -> Optional[str]:

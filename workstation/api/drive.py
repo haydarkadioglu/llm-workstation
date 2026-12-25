@@ -100,6 +100,7 @@ def restore_backup(request: Request):
         raise HTTPException(status_code=404, detail=str(err))
     tasks.load_saved()
     request.app.state.registry.start()
+    request.app.state.access.keys.reload()
     return details
 
 

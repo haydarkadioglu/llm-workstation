@@ -14,7 +14,46 @@ pip install -r llm-workstation/requirements.txt
 python llm-workstation/app.py
 ```
 
-In a Colab cell, put `!` in front of each command. The server starts on port 8000, opens a tunnel and loads `Qwen/Qwen2.5-1.5B-Instruct`. The public URL is printed in the console and shown in the app.
+In a Colab cell, put `!` in front of each command. The server starts on port 8000, opens a tunnel and loads `Qwen/Qwen2.5-1.5B-Instruct`. The console prints a link that ends in `#access=...`. Open that link to sign in. Whoever has it controls the workstation, so keep it to yourself.
+
+## Use your model from another computer
+
+The model runs on this server, and another computer uses it through a link and an API key.
+
+1. Load a chat model, then open the **API** tab.
+2. Create a key and copy it. It is shown once, and only a hash is kept.
+3. Pick your app under **Connect an app** and copy the ready-made settings.
+
+For [opencode](https://opencode.ai), that is an `opencode.json` like this:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "workstation/MODEL_ID",
+  "provider": {
+    "workstation": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LLM Workstation",
+      "options": { "baseURL": "https://YOUR-SUBDOMAIN.trycloudflare.com/v1", "apiKey": "YOUR_API_KEY" },
+      "models": { "MODEL_ID": { "name": "My model", "limit": { "context": 32768, "output": 4096 } } }
+    }
+  }
+}
+```
+
+- Coding agents send about 5,000 tokens before your first question. Load the model with a context size of 16384 or more, and choose one trained for tool calling.
+- Requests run one at a time and wait for each other. The loaded model answers whatever model name a client sends.
+- Use streaming through a tunnel. Cloudflare drops requests that stay silent for about 100 seconds, which a long answer without streaming can reach.
+
+### Keep the same link and key
+
+The free tunnel gets a new address on every start, and Colab forgets saved keys. To keep both:
+
+```bash
+LLM_WORKSTATION_API_KEY=a-long-key-of-your-own CLOUDFLARE_TUNNEL_TOKEN=... python app.py --public-url https://llm.example.com
+```
+
+The tunnel token comes from your own tunnel in the Cloudflare dashboard, with its public hostname pointing at `http://localhost:8000`. Saved keys are also part of the Drive backup.
 
 ### GGUF on a GPU
 
@@ -26,7 +65,7 @@ CMAKE_ARGS="-DGGML_CUDA=on" pip install --force-reinstall --no-cache-dir llama-c
 
 ## Gated models and tokens
 
-Most models need no token. For gated or private ones, save a Hugging Face token in **Settings**. It is checked first, then stored in `secrets.json` in plain text, and the app never shows it again. Anyone with the app's URL can download with it, so use a read-only token. Without a saved token, `HF_TOKEN` from the environment is used.
+Most models need no token. For gated or private ones, save a Hugging Face token in **Settings**. It is checked first, then stored in `secrets.json` in plain text, and the app never shows it again. Anyone signed in to the app can download with it, so use a read-only token. Without a saved token, `HF_TOKEN` from the environment is used.
 
 ## Loading from a link
 
@@ -56,6 +95,10 @@ While a model downloads, a bar under the menu offers **Pause** and **Cancel**, o
 | `--model` | `Qwen/Qwen2.5-1.5B-Instruct` | Model to load at startup: a repo id, `org/repo/file.gguf`, or a local path. |
 | `--no-model` | | Start without loading a model. |
 | `--no-tunnel` | | Do not open a Cloudflare tunnel. |
+| `--password` | random | Password for opening the app from elsewhere. Also `LLM_WORKSTATION_PASSWORD`. |
+| `--api-key` | | An API key that always works. Also `LLM_WORKSTATION_API_KEY`. |
+| `--tunnel-token` | | Token of your own Cloudflare tunnel. Also `CLOUDFLARE_TUNNEL_TOKEN`. Needs `--public-url`. |
+| `--public-url` | | Address of your own tunnel. |
 | `--mcp-stdio` | | Serve MCP over stdio instead of HTTP. |
 | `--fast-download` | | Use hf_xet for chat models: faster, but a paused download starts over. |
 
@@ -96,7 +139,7 @@ Recognised call formats are Hermes/Qwen `<tool_call>`, Mistral `[TOOL_CALLS]`, L
 
 ## Long tasks
 
-The **Tasks** tab runs work in the background. Describe the goal and start it; the model keeps working when the page or the chat is closed. Tasks run one at a time, and everything from web search to MCP tools is available to them.
+Tasks run in the background. Ask for a big job in the chat and the model starts one when it fits; it keeps working when the page or the chat is closed. Follow it under **Tasks** in the Chat page. Tasks run one at a time, and everything from web search to MCP tools is available to them.
 
 - **Task memory.** The model writes a plan and notes with its own tools. They are put back in front of it on every step, so the goal and what it has learned survive when old messages are trimmed from the context.
 - **Save and continue.** Every step is saved. A task that is stopped, fails, hits its step limit or is cut off by a restart can continue from the same point with **Continue**.
@@ -114,9 +157,9 @@ Nothing checks whether a task's result is correct, and small models can wander o
 
 A skill is a set of instructions the model follows in chats and tasks while it is switched on.
 
-1. In the **Skills** tab, describe what you want.
-2. The model writes a draft. Edit it by hand, or ask for changes.
-3. Save it, and tick it on or off whenever you like.
+1. In the chat, tell the model what to remember.
+2. It writes a skill and switches it on.
+3. Edit it, or tick it on or off, under **Skills** in the Chat page.
 
 Skills are plain Markdown files with a small header, stored in `~/.llm-workstation/skills`:
 
@@ -148,18 +191,18 @@ Then, in the **Drive** tab:
 - **Save to Drive** keeps a copy of a downloaded model. **Save downloads to** sends new downloads straight there.
 - **Load** on a Drive model copies it to this machine first, because Drive is slow to read. **Load from Drive** on a GGUF file uses no local disk, but runs slower to start.
 - **Find a GGUF file** browses your Drive for `.gguf` files. It cannot leave My Drive.
-- **Back up** saves skills, tasks, chats, MCP servers and model settings, by hand or every few minutes. A fresh runtime offers to restore them.
+- **Back up** saves skills, tasks, chats, MCP servers, API keys and model settings, by hand or every few minutes. A fresh runtime offers to restore them.
 
 Backups include MCP headers, which can hold passwords. Your Hugging Face token is left out unless you include it for one backup, and automatic backups never include it.
 
-## Using this workstation from elsewhere
+## API reference
 
-**OpenAI API**: `POST /v1/chat/completions` and `GET /v1/models`, with streaming and `tools`. Tool calls are returned to the client, as with OpenAI.
+**OpenAI API**: `POST /v1/chat/completions` and `GET /v1/models`, with streaming and `tools`. Tool calls are returned to the client, as with OpenAI, and the thinking of reasoning models arrives as `reasoning_content`.
 
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="https://YOUR-SUBDOMAIN.trycloudflare.com/v1", api_key="unused")
+client = OpenAI(base_url="https://YOUR-SUBDOMAIN.trycloudflare.com/v1", api_key="YOUR_API_KEY")
 response = client.chat.completions.create(
     model="local",
     messages=[{"role": "user", "content": "Hello"}],
@@ -168,7 +211,14 @@ response = client.chat.completions.create(
 
 **MCP server**: this app is also an MCP server at `/mcp` (Streamable HTTP), with `generate`, `load_model`, `unload_model` and `get_telemetry`.
 
-There is no authentication: anyone who has the tunnel URL can use the app, including adding MCP servers that run commands. Use `--no-tunnel` on untrusted networks.
+It needs `Authorization: Bearer` with the app's password. API keys do not open it, because its tools can load models.
+
+## Who can use it
+
+- **On the same machine**, nothing is asked.
+- **From anywhere else**, the app and `/mcp` need the password from the console link. `/v1` needs an API key, which opens nothing but `/v1`.
+- Revoke a key in the **API** tab and it stops working at once.
+- The app can run commands through MCP servers, so treat its password like the password of the server itself.
 
 ## Development
 
@@ -187,6 +237,7 @@ workstation/
   mcp/              MCP client, server registry, this app's MCP server
   hub/              Hugging Face cache, downloads, Google Drive
   api/              HTTP routes
+  access.py         sign-in, API keys
 ui/                 static web UI, no build step
 tests/
 ```

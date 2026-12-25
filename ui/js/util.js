@@ -22,8 +22,10 @@ async function request(method, url, body) {
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
     try {
-      detail = (await response.json()).detail || detail;
+      const problem = await response.json();
+      detail = problem.detail || problem.error?.message || detail;
     } catch {}
+    if (response.status === 401 && !url.startsWith("/api/auth/")) window.dispatchEvent(new Event("signed-out"));
     throw new Error(detail);
   }
   return response.json();

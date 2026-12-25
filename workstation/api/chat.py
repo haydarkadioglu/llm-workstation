@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from ..agent.loop import DEFAULT_MAX_STEPS, run_agent
 from ..config import DATA_DIR, read_json, write_json
 from ..engine.base import GenerationParams
-from .streaming import iterate_in_thread, sse
+from .streaming import HEARTBEAT, HEARTBEAT_FRAME, HEARTBEAT_SECONDS, iterate_in_thread, sse
 
 router = APIRouter()
 CHATS_DIR = DATA_DIR / "chats"
@@ -77,8 +77,9 @@ async def chat(payload: ChatPayload, request: Request):
                     approvals,
                 ),
                 cancel,
+                HEARTBEAT_SECONDS,
             ):
-                yield sse(event)
+                yield HEARTBEAT_FRAME if event is HEARTBEAT else sse(event)
         except Exception as err:
             yield sse({"type": "error", "message": str(err)})
 

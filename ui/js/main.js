@@ -1,3 +1,5 @@
+import { initApi, onApiTelemetry } from "./api.js";
+import { signIn } from "./auth.js";
 import { initChat } from "./chat.js";
 import { initDrive } from "./drive.js";
 import { initMcp, renderEndpoints } from "./mcp.js";
@@ -28,17 +30,24 @@ function route() {
   }
 }
 
-window.addEventListener("hashchange", route);
-route();
+async function start() {
+  if (!(await signIn())) return;
+  window.addEventListener("hashchange", route);
+  route();
 
-initParams();
-onTelemetry(renderEndpoints);
-onTelemetry(renderSystem);
-initModels();
-initMcp();
-initMedia();
-initDrive();
-initSettings();
-initTasks();
-initSkills();
-initChat();
+  initParams();
+  onTelemetry(renderEndpoints);
+  onTelemetry(renderSystem);
+  onTelemetry(onApiTelemetry);
+  initModels();
+  initMcp();
+  initMedia();
+  initDrive();
+  initSettings();
+  initTasks();
+  initSkills();
+  initApi();
+  initChat();
+}
+
+start();

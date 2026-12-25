@@ -211,3 +211,17 @@ def test_ui_data_never_reaches_the_model(setup):
 
     clean = normalize_messages([{"role": "tool", "content": "x", "ui": {"type": "task"}, "is_error": False}])
     assert set(clean[0]) == {"role", "content"}
+
+
+@pytest.mark.parametrize("question", ["Which MCP servers do you have?", "What can you do?", "Neler yapabilirsin?", "hangi araçların var"])
+def test_questions_about_itself_get_the_facts_beside_them(setup, question):
+    ctx = setup([])
+    ctx.registry.add(SimpleNamespace(id="shop"))
+    history = [{"role": "user", "content": question}]
+    assert "shop: lookup" in ctx.tools.inject(history)[-1]["content"]
+    assert history[0]["content"] == question
+
+
+def test_other_questions_are_left_alone(setup):
+    ctx = setup([])
+    assert ctx.tools.inject([{"role": "user", "content": "What is 2 + 2?"}])[-1]["content"] == "What is 2 + 2?"

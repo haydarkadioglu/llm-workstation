@@ -1,6 +1,8 @@
 """What the model can do from a chat, and how it knows about it."""
+import re
 from typing import List
 
+from ..engine.template import text_of
 from ..mcp.client import ServerConfig
 from ..skills.store import Skill, slugify
 from ..tasks.memory import function_tool
@@ -9,6 +11,13 @@ from .builtin_tools import USE_SKILL, WEB_SEARCH, tool_runner
 APPROVAL_TOOLS = ("connect_mcp_server",)
 MAX_LISTED_TOOLS = 25
 CONNECT_WAIT = 20
+# Small models overlook a summary at the top of a long prompt, so questions about the
+# model itself also get the facts right beside them. English and Turkish.
+ABOUT_ITSELF = re.compile(
+    r"\bmcp\b|what (can|could) you do|(your|any|which|what) (tools?|skills?|abilit|capabilit|servers?)"
+    r"|neler? yapabil|(hangi|ne tür) (araç|sunucu|beceri|yetenek)|yeteneklerin|becerilerin|araçların",
+    re.IGNORECASE,
+)
 
 CHAT_TOOLS = [
     function_tool(
@@ -151,8 +160,22 @@ class ChatTools:
             lines.append("\nTools are switched off in this chat, so you cannot use any of these right now. Say so if asked.")
         return "\n".join(lines)
 
+    def _answer_beside_question(self, messages: List[dict]) -> List[dict]:
+        last = next((i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"), None)
+        if last is None or not ABOUT_ITSELF.search(text_of(messages[last]["content"])):
+            return messages
+        skills = ", ".join(s["name"] for s in self.skills.describe_all() if s["enabled"]) or "none yet"
+        note = f"(Facts from the app, true right now. MCP servers connected to you:\n{self._servers_text()}\nYour skills: {skills})"
+        content = messages[last]["content"]
+        if isinstance(content, list):
+            content = content + [{"type": "text", "text": f"\n\n{note}"}]
+        else:
+            content = f"{content}\n\n{note}"
+        return messages[:last] + [{**messages[last], "content": content}] + messages[last + 1 :]
+
     def inject(self, messages: List[dict], tools_on: bool = True) -> List[dict]:
         block = "\n\n".join(p for p in (self.prompt(tools_on), self.skills.prompt(self._length())) if p)
+        messages = self._answer_beside_question(messages)
         if messages and messages[0]["role"] == "system":
             return [{**messages[0], "content": f"{messages[0]['content']}\n\n{block}"}] + messages[1:]
         return [{"role": "system", "content": block}] + messages

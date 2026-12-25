@@ -14,9 +14,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Model to load on startup (repo id, org/repo/file.gguf or a local path)")
     parser.add_argument("--no-model", action="store_true", help="Start without loading a model")
     parser.add_argument("--no-tunnel", action="store_true", help="Disable the Cloudflare tunnel")
+    parser.add_argument("--password", help="Password for opening the app from elsewhere (default: a random one, kept between runs)")
+    parser.add_argument("--api-key", help="An API key that always works, so clients keep the same one on every run")
+    parser.add_argument("--tunnel-token", default=os.environ.get("CLOUDFLARE_TUNNEL_TOKEN"), help="Token of your own Cloudflare tunnel, for an address that stays the same")
+    parser.add_argument("--public-url", help="Address of your own tunnel, such as https://llm.example.com")
     parser.add_argument("--mcp-stdio", action="store_true", help="Serve MCP over stdio instead of HTTP")
     parser.add_argument("--fast-download", action="store_true", help="Use hf_xet for chat models: faster, but a paused download restarts")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.tunnel_token and not args.public_url:
+        parser.error("--tunnel-token also needs --public-url")
+    return args
 
 
 def run_stdio(model: str) -> None:
@@ -40,9 +47,25 @@ def main() -> None:
 
     from workstation.server import create_app
 
-    settings = Settings(host=args.host, port=args.port, model=model, tunnel=not args.no_tunnel)
-    print(f"[Workstation] Starting on http://{args.host}:{args.port}")
-    uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
+    settings = Settings(
+        host=args.host,
+        port=args.port,
+        model=model,
+        tunnel=not args.no_tunnel,
+        password=args.password,
+        api_key=args.api_key,
+        tunnel_token=args.tunnel_token,
+        public_url=args.public_url,
+    )
+    try:
+        app = create_app(settings)
+    except ValueError as err:
+        raise SystemExit(f"[Workstation] {err}")
+    print(f"[Workstation] On this machine: http://localhost:{args.port}")
+    if args.host not in ("127.0.0.1", "localhost"):
+        print(f"[Workstation] From elsewhere:  http://<this machine's address>:{args.port}/#access={app.state.access.token}")
+    # The access check relies on the real peer address, so uvicorn must not rewrite it.
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", proxy_headers=False)
 
 
 if __name__ == "__main__":
