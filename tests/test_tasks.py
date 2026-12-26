@@ -219,3 +219,35 @@ def test_trimming_a_long_run_keeps_the_goal_and_latest_step():
     assert fitted[-2]["role"] == "assistant"
     assert all(m["role"] != "tool" or fitted[i - 1]["role"] == "assistant" for i, m in enumerate(fitted))
     assert used <= 1500 - 256 and dropped > 0
+
+
+def test_finishing_without_a_result_is_asked_about_once():
+    from workstation.tasks.memory import TaskMemory
+
+    def fresh():
+        return {"result": None, "finished": False, "notes": ["Found 3 GPUs."], "plan": []}
+
+    task = fresh()
+    assert not TaskMemory(task).run("finish_task", {"result": "PAPAYA"})["is_error"]
+    assert task["result"] == "PAPAYA" and task["finished"]
+
+    task = fresh()
+    memory = TaskMemory(task)
+    assert memory.run("finish_task", {})["is_error"] and not task["finished"]
+    assert not memory.run("finish_task", {"summary": " "})["is_error"]
+    assert task["finished"] and task["result"] == "Found 3 GPUs."
+
+
+def test_a_longer_task_teaches_a_skill(build, monkeypatch):
+    from workstation.tasks import runner
+
+    monkeypatch.setattr(runner, "LEARN_AFTER", 0)
+    work = [call("lookup", q=str(n)) for n in range(4)] + [call("finish_task", summary="done")]
+    tasks, _, _ = build(work + ["---\nname: look-things-up\ndescription: Looks up.\n---\n1. Look four times."])
+    task = wait_for(tasks, tasks.create("Find it")["id"], "completed")
+    for _ in range(200):
+        if tasks.skills.get("look-things-up") and task["events"][-1]["text"].startswith("Learned"):
+            break
+        time.sleep(0.02)
+    assert task["events"][-1]["text"] == "Learned the skill look-things-up"
+    assert task["status"] == "completed" and task["result"] == "done"

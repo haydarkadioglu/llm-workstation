@@ -73,7 +73,7 @@ async def chat(payload: ChatPayload, request: Request):
                     manager,
                     messages,
                     tools,
-                    chat_tools.run,
+                    lambda name, arguments: chat_tools.run(name, arguments, cancel),
                     params,
                     cancel,
                     payload.max_steps,

@@ -1,129 +1,141 @@
+"""Images and videos over HTTP. All of it is under /v1, so an API key opens it."""
 import base64
-import io
-import threading
+import re
 import time
-import uuid
-from typing import Dict, List, Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, ValidationError
 
-from ..engine.video import CancellationException, merge_videos
+from ..media.jobs import REQUESTS, ImageRequest
+from ..tunnel import get_cloudflare_url
 
 router = APIRouter()
+MAX_UPLOAD = 200 * 1024 * 1024
+IMAGE_WAIT = 1800
+SIZE = re.compile(r"(\d+)x(\d+)")
 
-TASK_TTL = 3600
-MAX_FINISHED_TASKS = 8
-video_tasks: Dict[str, dict] = {}
 
+class OpenAIImages(BaseModel):
+    """The OpenAI fields, plus the ones local models know."""
 
-class ImagePayload(BaseModel):
     prompt: str
-    negative_prompt: str = ""
-    steps: int = 25
-    guidance_scale: float = 7.5
-    width: int = 512
-    height: int = 512
+    n: Optional[int] = 1
+    size: Optional[str] = None
+    response_format: Literal["url", "b64_json", None] = None
+    negative_prompt: Optional[str] = ""
+    steps: Optional[int] = None
+    guidance_scale: Optional[float] = None
+    seed: Optional[int] = None
+    fast: bool = False
 
 
-class VideoPayload(BaseModel):
-    prompt: str
-    negative_prompt: str = ""
-    steps: int = 20
-    frames: int = 16
-    fps: int = 8
-    image: Optional[str] = None
+def _with_url(item: dict, request: Request) -> dict:
+    path = f"/media/{item['file']}"
+    base = get_cloudflare_url() or str(request.base_url).rstrip("/")
+    return {**item, "path": path, "url": f"{base}{path}"}
 
 
-class MergePayload(BaseModel):
-    video_base64_list: List[str]
-    fps: int = 8
+def _shown(job: dict, request: Request) -> dict:
+    return {**job, "media": [_with_url(item, request) for item in job["media"]]}
 
 
-def _prune_tasks() -> None:
-    now = time.time()
-    finished = [(tid, t) for tid, t in video_tasks.items() if t["status"] != "processing"]
-    finished.sort(key=lambda item: item[1].get("finished", 0), reverse=True)
-    for index, (task_id, task) in enumerate(finished):
-        if index >= MAX_FINISHED_TASKS or now - task.get("finished", now) > TASK_TTL:
-            video_tasks.pop(task_id, None)
-
-
-@router.post("/api/image/generate")
-def generate_image(payload: ImagePayload, request: Request):
+def _submit(request: Request, kind: str, fields: dict) -> dict:
     try:
-        image = request.app.state.manager.generate_image(**payload.model_dump())
+        return request.app.state.media_jobs.submit(kind, REQUESTS[kind](**fields))
+    except ValidationError as err:
+        first = err.errors()[0]
+        raise HTTPException(status_code=400, detail=f"{'.'.join(map(str, first['loc']))}: {first['msg']}")
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    except Exception as err:
-        raise HTTPException(status_code=500, detail=str(err))
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return {"image_base64": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("utf-8")}
 
 
-def _run_video(manager, task_id: str, payload: VideoPayload) -> None:
-    task = video_tasks[task_id]
-
-    def on_progress(step: int, total: int) -> None:
-        task.update(current_step=step, total_steps=total, progress_pct=min(int(step / total * 100), 99))
-
-    try:
-        video = manager.generate_video(
-            **payload.model_dump(),
-            on_progress=on_progress,
-            is_cancelled=lambda: task["cancel_requested"],
-        )
-        task.update(status="completed", result=f"data:video/mp4;base64,{video}", progress_pct=100)
-    except CancellationException:
-        task.update(status="failed", error="Task cancelled by user.")
-    except Exception as err:
-        task.update(status="failed", error=str(err))
-    task["finished"] = time.time()
+def _count_use(request: Request) -> None:
+    request.app.state.access.keys.record(getattr(request.state, "api_key_id", None), 0)
 
 
-@router.post("/api/video/generate")
-def generate_video(payload: VideoPayload, request: Request):
-    manager = request.app.state.manager
-    try:
-        manager.require_pipeline("video")
-    except ValueError as err:
-        raise HTTPException(status_code=400, detail=str(err))
-    _prune_tasks()
-    task_id = str(uuid.uuid4())
-    video_tasks[task_id] = {
-        "status": "processing",
-        "progress_pct": 0,
-        "current_step": 0,
-        "total_steps": payload.steps,
-        "cancel_requested": False,
+@router.post("/v1/images/generations")
+def openai_images(payload: OpenAIImages, request: Request):
+    """Answers when the pictures are ready, as the OpenAI API does."""
+    size = SIZE.fullmatch(payload.size or "")
+    fields = {
+        "prompt": payload.prompt, "negative_prompt": payload.negative_prompt or "", "count": payload.n or 1,
+        "steps": payload.steps, "guidance_scale": payload.guidance_scale, "seed": payload.seed, "fast": payload.fast,
+        "width": int(size[1]) if size else None, "height": int(size[2]) if size else None,
     }
-    threading.Thread(target=_run_video, args=(manager, task_id, payload), daemon=True).start()
-    return {"task_id": task_id, "status": "processing"}
+    jobs = request.app.state.media_jobs
+    job = jobs.wait(_submit(request, "image", fields)["id"], IMAGE_WAIT)
+    _count_use(request)
+    if job["status"] != "completed":
+        jobs.cancel(job["id"])
+        raise HTTPException(status_code=500, detail=job["error"] or "The image was not finished.")
+    if payload.response_format == "url":
+        data = [{"url": _with_url(item, request)["url"]} for item in job["media"]]
+    else:
+        store = request.app.state.media
+        data = [{"b64_json": base64.b64encode(store.path(item).read_bytes()).decode()} for item in job["media"]]
+    return {"created": int(time.time()), "data": data}
 
 
-def _task(task_id: str) -> dict:
-    if task_id not in video_tasks:
-        raise HTTPException(status_code=404, detail="Task not found.")
-    return video_tasks[task_id]
+@router.post("/v1/media/jobs/{kind}")
+def start_job(kind: Literal["image", "video", "render"], payload: dict, request: Request):
+    job = _submit(request, kind, payload)
+    _count_use(request)
+    return _shown(job, request)
 
 
-@router.get("/api/video/status/{task_id}")
-def video_status(task_id: str):
-    return _task(task_id)
+@router.get("/v1/media/jobs")
+def list_jobs(request: Request):
+    return [_shown(job, request) for job in request.app.state.media_jobs.all()]
 
 
-@router.post("/api/video/cancel/{task_id}")
-def cancel_video(task_id: str):
-    _task(task_id)["cancel_requested"] = True
-    return {"status": "cancel_requested"}
+@router.get("/v1/media/jobs/{job_id}")
+def get_job(job_id: str, request: Request):
+    job = request.app.state.media_jobs.view(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="There is no such job.")
+    return _shown(job, request)
 
 
-@router.post("/api/video/merge")
-def merge(payload: MergePayload):
-    if not payload.video_base64_list:
-        raise HTTPException(status_code=400, detail="Video list cannot be empty.")
+@router.post("/v1/media/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request):
+    if not request.app.state.media_jobs.cancel(job_id):
+        raise HTTPException(status_code=409, detail="This job is not running.")
+    return {"status": "ok"}
+
+
+@router.get("/v1/media")
+def list_media(request: Request, kind: Optional[Literal["image", "video", "audio"]] = None):
+    return [_with_url(item, request) for item in request.app.state.media.all(kind)]
+
+
+@router.post("/v1/media")
+async def upload(name: str, request: Request):
+    """The raw file is the body: a picture to start from, a clip, or music."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_UPLOAD:
+            raise HTTPException(status_code=413, detail=f"Files can be up to {MAX_UPLOAD // 1024 ** 2} MB.")
     try:
-        return {"video_base64": "data:video/mp4;base64," + merge_videos(payload.video_base64_list, payload.fps)}
-    except Exception as err:
-        raise HTTPException(status_code=500, detail=str(err))
+        item = await run_in_threadpool(request.app.state.media.upload, name, bytes(data))
+    except (ValueError, OSError) as err:
+        raise HTTPException(status_code=400, detail=f"Could not read this file: {err}")
+    return _with_url(item, request)
+
+
+@router.delete("/v1/media/{media_id}")
+def delete_media(media_id: str, request: Request):
+    if not request.app.state.media.delete(media_id):
+        raise HTTPException(status_code=404, detail="There is no such file.")
+    return {"status": "ok"}
+
+
+@router.get("/media/{name}")
+def open_media(name: str, request: Request):
+    path = request.app.state.media.file(name)
+    if not path:
+        raise HTTPException(status_code=404, detail="There is no such file.")
+    return FileResponse(path, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})

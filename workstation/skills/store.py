@@ -1,5 +1,6 @@
 import io
 import re
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +9,9 @@ from typing import List, Optional, Tuple
 from ..config import DATA_DIR, read_json, write_json
 
 SKILLS_DIR = DATA_DIR / "skills"
+MAX_FILE = 500_000
 MAX_NAME = 60
+VERSIONS_KEPT = 10
 HEADER_LINE = re.compile(r"\s*(name|description)\s*:", re.IGNORECASE)
 
 
@@ -59,14 +62,25 @@ class SkillStore:
     def __init__(self, root: Path = None):
         self.root = Path(root) if root else SKILLS_DIR
         self.enabled_file = self.root / "enabled.json"
+        self.history_file = self.root / "history.json"  # {name: {"origin", "versions": [older ones]}}
+        self.learning_file = self.root / "learning.json"
 
     def _path(self, name: str) -> Path:
         if slugify(name) != name:
             raise ValueError(f"Invalid skill name '{name}'.")
         return self.root / f"{name}.md"
 
-    def _enabled(self) -> List[str]:
+    def enabled(self) -> List[str]:
         return read_json(self.enabled_file, [])
+
+    @property
+    def learning(self) -> bool:
+        """Whether finished tasks may add and improve skills."""
+        return read_json(self.learning_file, {}).get("on", True)
+
+    @learning.setter
+    def learning(self, on: bool) -> None:
+        write_json(self.learning_file, {"on": on})
 
     def all(self) -> List[Skill]:
         skills = []
@@ -78,9 +92,13 @@ class SkillStore:
         return skills
 
     def describe_all(self) -> List[dict]:
-        enabled = self._enabled()
+        enabled, history = self.enabled(), read_json(self.history_file, {})
         return [
-            {"name": s.name, "description": s.description, "size": len(s.instructions), "enabled": s.name in enabled}
+            {
+                "name": s.name, "description": s.description, "size": len(s.instructions), "enabled": s.name in enabled,
+                "origin": history.get(s.name, {}).get("origin", "user"),
+                "versions": len(history.get(s.name, {}).get("versions", [])),
+            }
             for s in self.all()
         ]
 
@@ -88,24 +106,49 @@ class SkillStore:
         path = self._path(name)
         return parse_skill(path.read_text(encoding="utf-8"), name) if path.is_file() else None
 
-    def save(self, skill: Skill, enabled: bool = True) -> Skill:
+    def save(self, skill: Skill, enabled: bool = True, origin: str = "user") -> Skill:
+        """origin: who wrote this version, "user", "model" (in a chat) or "task" (learned from one)."""
         skill.name = slugify(skill.name)
         path = self._path(skill.name)
         path.parent.mkdir(parents=True, exist_ok=True)
+        history = read_json(self.history_file, {})
+        past = history.setdefault(skill.name, {"versions": []})
+        if path.is_file():
+            old = path.read_text(encoding="utf-8")
+            if old != skill.to_markdown():
+                past["versions"].append({"text": old, "origin": past.get("origin", "user"), "time": time.time()})
+                del past["versions"][:-VERSIONS_KEPT]
+        past["origin"] = origin
+        write_json(self.history_file, history)
         path.write_text(skill.to_markdown(), encoding="utf-8")
         self.set_enabled(skill.name, enabled)
         return skill
+
+    def go_back(self, name: str) -> Optional[Skill]:
+        """Undo the last change to a skill."""
+        history = read_json(self.history_file, {})
+        path, past = self._path(name), history.get(name, {})
+        if not path.is_file() or not past.get("versions"):
+            return None
+        version = past["versions"].pop()
+        path.write_text(version["text"], encoding="utf-8")
+        past["origin"] = version["origin"]
+        write_json(self.history_file, history)
+        return self.get(name)
 
     def delete(self, name: str) -> bool:
         path = self._path(name)
         if not path.is_file():
             return False
         path.unlink()
+        history = read_json(self.history_file, {})
+        if history.pop(name, None):
+            write_json(self.history_file, history)
         self.set_enabled(name, False)
         return True
 
     def set_enabled(self, name: str, enabled: bool) -> None:
-        names = set(self._enabled())
+        names = set(self.enabled())
         names.add(name) if enabled else names.discard(name)
         write_json(self.enabled_file, sorted(names))
 
@@ -115,10 +158,15 @@ class SkillStore:
     def import_zip(self, data: bytes) -> List[Skill]:
         imported = []
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for entry in archive.namelist():
-                if entry.lower().endswith(".md"):
-                    text = archive.read(entry).decode("utf-8")
-                    imported.append(self.import_text(text, Path(entry).name))
+            names = [n for n in archive.namelist() if n.lower().endswith(".md")]
+            # Claude Code and opencode keep each skill in a folder as SKILL.md, beside other documents.
+            folders = [n for n in names if Path(n).name.lower() == "skill.md"]
+            for entry in folders or names:
+                if archive.getinfo(entry).file_size > MAX_FILE:
+                    raise ValueError(f"{entry} is too large for a skill.")
+                path = Path(entry)
+                name = path.parent.name if folders and path.parent.name else path.stem
+                imported.append(self.import_text(archive.read(entry).decode("utf-8"), f"{name}.md"))
         if not imported:
             raise ValueError("The archive has no .md skills.")
         return imported
@@ -127,11 +175,11 @@ class SkillStore:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for skill in self.all():
-                archive.writestr(f"{skill.name}.md", skill.to_markdown())
+                archive.writestr(f"{skill.name}/SKILL.md", skill.to_markdown())
         return buffer.getvalue()
 
     def _full_prompt(self) -> str:
-        enabled = self._enabled()
+        enabled = self.enabled()
         parts = [f"## Skill: {s.name}\n{s.instructions}" for s in self.all() if s.name in enabled]
         if not parts:
             return ""

@@ -14,6 +14,11 @@ TOOL_TEMPERATURE = 0.2
 # Some models carry on and invent the tool's answer themselves.
 FAKE_RESULT_MARKERS = ["<tool_response>"]
 
+CUT_OFF = (
+    "This call was cut off at the answer's token limit, so nothing was done. "
+    "Make a shorter one: write large files in parts, with write_file and then edit_file."
+)
+
 ToolRunner = Callable[[str, dict], dict]
 
 
@@ -128,6 +133,10 @@ def run_agent(
         first_token = usage.first_token_sec if first_token is None else first_token
         calls = parser.calls
         calls.extend(ToolCall(f"call_invalid_{i}", "invalid_tool_call", {}, error=e) for i, e in enumerate(parser.errors))
+        if usage.finish_reason == "length":
+            # Half a file or half a command can do real harm, even when it can be parsed.
+            for call in calls:
+                call.error = CUT_OFF
         # Models batch dependent calls and invent the arguments they cannot know yet
         # (a price lookup for a made-up SKU), so only the first runs. The result reminds it of
         # the others, since it tends to announce the next step and stop otherwise.
@@ -151,7 +160,7 @@ def run_agent(
                 result = {"is_error": False, "text": f"{seen[signature]}\n(Same call as before, answer with this result.)"}
             else:
                 allowed = True
-                if approvals and call.name in approvals.tools:
+                if approvals and not call.error and approvals.needed(call.name):
                     ticket = approvals.open()
                     yield {"type": "approval", "id": ticket, "tool_call_id": call.id, "name": call.name, "arguments": call.arguments}
                     allowed = approvals.wait(ticket, cancel)
@@ -159,6 +168,8 @@ def run_agent(
                     result = _run_call(call, known, run_tool)
                 else:
                     result = {"is_error": True, "text": "The user did not allow this. Do not try again."}
+                if result.get("changes"):
+                    seen.clear()  # running the tests again after an edit is not a repeat
                 if not result["is_error"]:  # a failed call may be worth one more try
                     seen[signature] = result["text"]
             text = clip_tool_result(result["text"], capabilities.context_length)

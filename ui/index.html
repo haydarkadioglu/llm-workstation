@@ -67,11 +67,12 @@
         </div>
         <div class="chat-pane" id="pane-chat">
         <div class="messages" id="messages"></div>
+        <p class="task-watch muted hidden" id="taskWatch" role="status"></p>
         <form class="composer" id="composer">
           <div class="attachments" id="attachments"></div>
           <textarea id="input" rows="1" placeholder="Message the model" aria-label="Message"></textarea>
           <div class="composer-row">
-            <label class="toggle" title="Let the model use its abilities: web search, MCP tools, tasks and skills">
+            <label class="toggle" title="Let the model use its abilities: web search, files and commands, MCP tools, tasks and skills">
               <input type="checkbox" id="agentMode"> <span>Tools</span>
               <span class="muted" id="toolCount"></span>
             </label>
@@ -110,6 +111,7 @@
         </section>
         <section id="pane-skills" class="chat-pane page hidden">
           <p class="muted pane-hint">Tell the model in the chat what to remember, and it writes a skill. Skills that are on are followed in chats and tasks.</p>
+          <label class="toggle"><input type="checkbox" id="skillLearn"> <span>Learn on its own: after a longer task, the model may add a skill or improve one</span></label>
           <div class="card hidden" id="skillEditor">
             <h2>Review</h2>
             <form class="stack" id="skillForm">
@@ -136,6 +138,10 @@
               <input type="file" id="skillFile" accept=".md,.zip,text/markdown" multiple hidden>
               <a class="button" href="/api/skills/export" download>Download all</a>
             </div>
+            <form class="row-form" id="skillUrlForm">
+              <label class="grow">Or from a link <input type="url" id="skillUrl" placeholder="https://github.com/.../SKILL.md, or a .zip" required></label>
+              <button id="skillUrlGo">Load</button>
+            </form>
             <div id="skillList" class="list"></div>
           </div>
         </section>
@@ -324,7 +330,7 @@
     <section id="view-api" class="view page hidden">
       <div class="card">
         <h2>Use your model from another computer</h2>
-        <p class="muted">The model keeps running here. opencode and other apps that speak the OpenAI API reach it with this address and a key.</p>
+        <p class="muted">The model keeps running here. Apps reach it with this address and a key: opencode and others for chat, Claude Code and other agents for images and videos.</p>
         <div class="row-form">
           <code class="copy-line grow" id="apiBase"></code>
           <button type="button" id="apiCopyBase">Copy address</button>
@@ -369,13 +375,17 @@
           <label>Prompt <textarea id="imagePrompt" rows="3" required></textarea></label>
           <label>Negative prompt <input id="imageNegative"></label>
           <div class="row-form">
-            <label>Steps <input type="number" id="imageSteps" value="25" min="1" max="150"></label>
-            <label>Guidance <input type="number" id="imageGuidance" value="7.5" step="0.5" min="0"></label>
-            <label>Width <input type="number" id="imageWidth" value="512" step="64" min="64"></label>
-            <label>Height <input type="number" id="imageHeight" value="512" step="64" min="64"></label>
+            <label>Steps <input type="number" id="imageSteps" min="1" max="200" placeholder="Auto"></label>
+            <label>Guidance <input type="number" id="imageGuidance" step="0.5" min="0" max="50" placeholder="Auto"></label>
+            <label>Width <input type="number" id="imageWidth" step="16" min="64" max="4096" placeholder="Auto"></label>
+            <label>Height <input type="number" id="imageHeight" step="16" min="64" max="4096" placeholder="Auto"></label>
+            <label>Seed <input type="number" id="imageSeed" min="0" placeholder="Random"></label>
+            <label>Images <input type="number" id="imageCount" min="1" max="8" value="1"></label>
             <button class="primary" id="imageGo">Generate</button>
           </div>
+          <label class="toggle"><input type="checkbox" id="imageFast"> <span>Faster, slightly less exact. Works with newer models, others ignore it.</span></label>
         </form>
+        <div id="imageJobs" class="jobs" role="status"></div>
       </div>
       <div class="gallery" id="imageGallery"></div>
     </section>
@@ -386,20 +396,32 @@
         <h2>Generate a video</h2>
         <form class="stack" id="videoForm">
           <label>Prompt <textarea id="videoPrompt" rows="3" required></textarea></label>
+          <label>More scenes, one per line <textarea id="videoScenes" rows="2" placeholder="Leave empty for one clip. Each line becomes the next part, and all parts are joined at the end."></textarea></label>
           <label>Negative prompt <input id="videoNegative"></label>
           <div class="row-form">
-            <label>Steps <input type="number" id="videoSteps" value="20" min="1" max="150"></label>
-            <label>Frames <input type="number" id="videoFrames" value="16" min="1"></label>
-            <label>FPS <input type="number" id="videoFps" value="8" min="1"></label>
+            <label>Frames <input type="number" id="videoFrames" min="1" max="1000" placeholder="Auto"></label>
+            <label>FPS <input type="number" id="videoFps" min="1" max="60" placeholder="Auto"></label>
+            <label>Steps <input type="number" id="videoSteps" min="1" max="200" placeholder="Auto"></label>
+            <label>Guidance <input type="number" id="videoGuidance" step="0.5" min="0" max="50" placeholder="Auto"></label>
+            <label>Width <input type="number" id="videoWidth" step="16" min="64" max="4096" placeholder="Auto"></label>
+            <label>Height <input type="number" id="videoHeight" step="16" min="64" max="4096" placeholder="Auto"></label>
+            <label>Seed <input type="number" id="videoSeed" min="0" placeholder="Random"></label>
             <label>Start image <input type="file" id="videoImage" accept="image/*"></label>
             <button class="primary" id="videoGo">Generate</button>
-            <button type="button" class="danger hidden" id="videoCancel">Cancel</button>
           </div>
+          <p class="hidden" id="videoStartRow"><span id="videoStartName"></span> <button type="button" class="link" id="videoStartClear">Start fresh</button></p>
+          <input type="hidden" id="videoStart">
+          <label class="toggle"><input type="checkbox" id="videoFast"> <span>Faster, slightly less exact. Works with newer models, others ignore it.</span></label>
         </form>
-        <div class="progress hidden" id="videoBar"><div id="videoBarFill"></div></div>
-        <p class="muted hidden" id="videoStatus"></p>
+        <div id="videoJobs" class="jobs" role="status"></div>
       </div>
-      <div class="row-end hidden" id="mergeRow"><button id="mergeVideos">Merge selected</button></div>
+      <div class="card hidden" id="mergeRow">
+        <div class="row-form">
+          <label>Crossfade in seconds <input type="number" id="joinFade" min="0" max="5" step="0.1" value="0"></label>
+          <label>Music <input type="file" id="joinMusic" accept=".mp3,.wav,.m4a"></label>
+          <button type="button" class="primary" id="mergeVideos">Join clips</button>
+        </div>
+      </div>
       <div class="gallery" id="videoGallery"></div>
     </section>
 
@@ -463,6 +485,32 @@ drive.mount('/content/drive')</pre>
           </label>
           <button class="primary" id="hfTokenSave">Check and save</button>
           <button type="button" class="danger hidden" id="hfTokenRemove">Remove</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>Working on this machine</h2>
+        <p class="muted">Lets the model write files, install packages and run projects on the server this app runs on. Files stay in <code id="machineFolder"></code>.</p>
+        <label class="narrow">Commands
+          <select id="machineMode">
+            <option value="ask">Ask me before each command</option>
+            <option value="full">Run without asking</option>
+            <option value="off">Off, no files or commands</option>
+          </select>
+        </label>
+        <p class="muted section-gap" id="machineHint"></p>
+        <h3 class="section-gap">Projects</h3>
+        <div class="list" id="machineProjects"></div>
+      </div>
+      <div class="card">
+        <h2>Web search</h2>
+        <p class="muted">The model can always read pages. To search the whole web it needs a key from <a href="https://app.tavily.com" target="_blank" rel="noopener noreferrer">Tavily</a>, which has a free plan. Your searches are then sent to Tavily. The key is saved on this server in plain text.</p>
+        <p id="searchStatus"></p>
+        <form class="row-form" id="searchKeyForm">
+          <label class="grow">Tavily key
+            <input type="password" id="searchKey" placeholder="tvly-..." autocomplete="off" required>
+          </label>
+          <button class="primary" id="searchKeySave">Check and save</button>
+          <button type="button" class="danger hidden" id="searchKeyRemove">Remove</button>
         </form>
       </div>
       <div class="card">

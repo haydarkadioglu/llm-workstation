@@ -5,18 +5,23 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from ..agent.builtin_tools import USE_SKILL, WEB_SEARCH, tool_runner
+from ..agent.builtin_tools import MACHINE_INFO, READ_WEB_PAGE, USE_SKILL, WEB_SEARCH, tool_runner
 from ..agent.loop import run_agent
+from ..agent.machine import NAMES as MACHINE_TOOLS
 from ..config import DATA_DIR, read_json, write_json
 from ..engine.base import GenerationParams
 from ..engine.manager import ModelManager
+from ..skills.learn import MIN_STEPS, learn_from_task
 from .memory import MEMORY_TOOL_NAMES, MEMORY_TOOLS, TaskMemory
 
 TASKS_DIR = DATA_DIR / "tasks"
 DEFAULT_MAX_STEPS = 50
 MAX_NUDGES = 3
+ANSWER_TOKENS = 4096  # room for writing a file
 EVENT_TEXT_LIMIT = 2000
 EVENTS_KEPT = 1000
+
+LEARN_AFTER = 45  # seconds, so the chat that waits for the result is answered first
 
 ACTIVE = ("queued", "running")
 SUMMARY_FIELDS = ("id", "title", "status", "steps", "max_steps", "created", "updated", "error")
@@ -27,10 +32,11 @@ RESUME_NOTE ="You were interrupted. Check the plan and notes, then carry on from
 class TaskManager:
     """Runs long tasks one at a time, saving after every step so they can resume."""
 
-    def __init__(self, manager: ModelManager, registry, skills, root: Path = None):
+    def __init__(self, manager: ModelManager, registry, skills, root: Path = None, machine=None):
         self.manager = manager
         self.registry = registry
         self.skills = skills
+        self.machine = machine
         self.root = Path(root) if root else TASKS_DIR
         self.tasks = {}
         self.cancels = {}
@@ -157,7 +163,9 @@ class TaskManager:
                 self._run(task)
 
     def _tools(self) -> List[dict]:
-        tools = MEMORY_TOOLS + [WEB_SEARCH] + self.registry.openai_tools()
+        tools = MEMORY_TOOLS + [WEB_SEARCH, READ_WEB_PAGE, MACHINE_INFO] + self.registry.openai_tools()
+        if self.machine:
+            tools = tools + self.machine.definitions(attended=False)
         length = self.manager.backend.capabilities.context_length
         return tools + [USE_SKILL] if self.skills.needs_lookup(length) else tools
 
@@ -179,9 +187,11 @@ class TaskManager:
             self._log(task, "tool_result", name=event["name"], is_error=event["is_error"], text=event["text"][:EVENT_TEXT_LIMIT])
 
     def _run_round(self, task: dict, memory: TaskMemory, cancel: threading.Event) -> None:
-        external = tool_runner(self.registry, self.skills)
+        external = tool_runner(self.manager, self.registry, self.skills)
 
         def run_tool(name: str, arguments: dict) -> dict:
+            if self.machine and name in MACHINE_TOOLS:
+                return self.machine.run(name, arguments, cancel, attended=False)
             if name not in MEMORY_TOOL_NAMES:
                 return external(name, arguments)
             result = memory.run(name, arguments)
@@ -189,7 +199,7 @@ class TaskManager:
                 cancel.set()  # stops the loop, the run ends as completed rather than cancelled
             return result
 
-        params = GenerationParams(temperature=task["temperature"], max_tokens=1024)
+        params = GenerationParams(temperature=task["temperature"], max_tokens=ANSWER_TOKENS)
         if task["system_prompt"]:
             base = [{"role": "system", "content": task["system_prompt"]}] + task["history"]
         else:
@@ -251,12 +261,29 @@ class TaskManager:
         self.cancels.pop(task["id"], None)
         self._log(task, "status", text=f"Ended: {task['status']}")
         self._save(task)
+        if task["status"] == "completed" and task["steps"] >= MIN_STEPS and self.skills.learning:
+            timer = threading.Timer(LEARN_AFTER, self._learn, (task,))
+            timer.daemon = True
+            timer.start()
         if self.on_task_end:
             self.on_task_end()
 
+    def _learn(self, task: dict) -> None:
+        try:
+            if not self.manager.backend or not self.skills.learning:
+                return
+            skill = learn_from_task(self.manager, self.skills, task)
+            if skill:
+                self._log(task, "status", text=f"Learned the skill {skill.name}")
+                if task["id"] in self.tasks:
+                    self._save(task)
+        except Exception as err:
+            print(f"[Skills] Could not learn from task {task['id']}: {err}")
+
     def _skills_prompt(self) -> str:
         length = self.manager.backend.capabilities.context_length if self.manager.backend else 4096
-        return self.skills.prompt(length)
+        machine = self.machine.guidance(attended=False) if self.machine else ""
+        return "\n\n".join(p for p in (machine, self.skills.prompt(length)) if p)
 
 
 class _Linked(threading.Event):

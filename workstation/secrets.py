@@ -62,6 +62,21 @@ def token_status() -> dict:
     }
 
 
+def search_key() -> Optional[str]:
+    return _read().get("search_key") or os.environ.get("TAVILY_API_KEY") or None
+
+
+def save_search_key(key: Optional[str]) -> None:
+    data = _read()
+    data.pop("search_key", None)
+    _write({**data, "search_key": key} if key else data)
+
+
+def search_status() -> dict:
+    key = search_key()
+    return {"source": ("saved" if _read().get("search_key") else "environment") if key else None, "hint": f"...{key[-4:]}" if key else None}
+
+
 def friendly_error(message: str, token: Optional[str]) -> str:
     """Turn a gated repo failure into the step that fixes it."""
     lower = message.lower()

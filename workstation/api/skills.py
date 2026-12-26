@@ -1,10 +1,14 @@
 import base64
+import re
+from pathlib import PurePosixPath
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from ..agent.web import fetch
 from ..skills.generate import draft_skill
 from ..skills.store import Skill
 
@@ -23,13 +27,21 @@ class DraftPayload(BaseModel):
 
 
 class ImportPayload(BaseModel):
-    filename: str
+    filename: str = "skill.md"
     text: Optional[str] = None
     base64: Optional[str] = None
+    url: Optional[str] = None
 
 
 class EnabledPayload(BaseModel):
     enabled: bool
+
+
+class LearningPayload(BaseModel):
+    on: bool
+
+
+GITHUB_PAGE = re.compile(r"https://github\.com/([^/]+/[^/]+)/blob/(.+)")
 
 
 def _store(request: Request):
@@ -57,6 +69,17 @@ def export_all(request: Request):
     return Response(_store(request).export_zip(), media_type="application/zip", headers=headers)
 
 
+@router.get("/learning")
+def learning(request: Request):
+    return {"on": _store(request).learning}
+
+
+@router.put("/learning")
+def set_learning(payload: LearningPayload, request: Request):
+    _store(request).learning = payload.on
+    return {"on": payload.on}
+
+
 @router.post("/draft")
 def draft(payload: DraftPayload, request: Request):
     manager = request.app.state.manager
@@ -74,12 +97,23 @@ def draft(payload: DraftPayload, request: Request):
 @router.post("/import")
 def import_skills(payload: ImportPayload, request: Request):
     try:
-        if payload.base64:
+        if payload.url:
+            url = GITHUB_PAGE.sub(r"https://raw.githubusercontent.com/\1/\2", payload.url.strip())
+            data, kind, final = fetch(url)
+            if data[:2] == b"PK":
+                skills = _store(request).import_zip(data)
+            elif "html" in kind:
+                raise ValueError("this is a web page. Link to the skill's .md or .zip file.")
+            else:
+                path = PurePosixPath(urlsplit(final).path)
+                name = path.parent.name if path.name.lower() == "skill.md" else path.name
+                skills = [_store(request).import_text(data.decode("utf-8"), f"{name or 'skill'}.md")]
+        elif payload.base64:
             skills = _store(request).import_zip(base64.b64decode(payload.base64))
         else:
             skills = [_store(request).import_text(payload.text or "", payload.filename)]
     except Exception as err:
-        raise HTTPException(status_code=400, detail=f"Could not import {payload.filename}: {err}")
+        raise HTTPException(status_code=400, detail=f"Could not import {payload.url or payload.filename}: {err}")
     return {"imported": [s.name for s in skills]}
 
 
@@ -108,6 +142,15 @@ def set_enabled(name: str, payload: EnabledPayload, request: Request):
     _skill_or_404(request, name)
     _store(request).set_enabled(name, payload.enabled)
     return {"status": "ok"}
+
+
+@router.post("/{name}/undo")
+def undo(name: str, request: Request):
+    _skill_or_404(request, name)
+    skill = _store(request).go_back(name)
+    if not skill:
+        raise HTTPException(status_code=409, detail="There is no earlier version.")
+    return vars(skill)
 
 
 @router.delete("/{name}")

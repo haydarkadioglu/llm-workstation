@@ -1,5 +1,7 @@
 import { $, api, el, readFileAsDataUrl, showError, toast } from "./util.js";
 
+const ORIGINS = { task: "learned from a task", model: "written by the model" };
+
 function editing() {
   return {
     name: $("skillName").value.trim(),
@@ -43,7 +45,21 @@ function skillRow(skill) {
     "div",
     { class: "tool-row" },
     toggle,
-    el("div", { class: "name" }, skill.name, el("small", { textContent: skill.description })),
+    el(
+      "div",
+      { class: "name" },
+      skill.name,
+      ORIGINS[skill.origin] ? el("span", { class: "badge", textContent: ORIGINS[skill.origin] }) : null,
+      el("small", { textContent: skill.description }),
+    ),
+    skill.versions
+      ? el("button", {
+          type: "button",
+          textContent: "Undo",
+          title: `Go back to the version before this one (${skill.versions} kept)`,
+          onclick: () => api.post(`${route}/undo`).then(refresh).catch(showError),
+        })
+      : null,
     el("button", { type: "button", textContent: "Edit", onclick: () => api.get(route).then(openEditor).catch(showError) }),
     el("a", { class: "button", href: `${route}/download`, download: `${skill.name}.md`, textContent: "Download" }),
     el("button", {
@@ -93,6 +109,17 @@ export function initSkills() {
     }
   });
   $("skillDiscard").addEventListener("click", () => $("skillEditor").classList.add("hidden"));
+  $("skillUrlForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    withBusy($("skillUrlGo"), "Loading...", async () => {
+      const { imported } = await api.post("/api/skills/import", { url: $("skillUrl").value.trim() });
+      $("skillUrl").value = "";
+      toast(`Loaded ${imported.join(", ")}`);
+      refresh();
+    });
+  });
+  $("skillLearn").addEventListener("change", (event) => api.put("/api/skills/learning", { on: event.target.checked }).catch(showError));
+  api.get("/api/skills/learning").then(({ on }) => ($("skillLearn").checked = on)).catch(() => {});
   $("skillImport").addEventListener("click", () => $("skillFile").click());
   $("skillFile").addEventListener("change", async (event) => {
     const names = [];

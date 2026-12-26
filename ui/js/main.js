@@ -2,6 +2,7 @@ import { initApi, onApiTelemetry } from "./api.js";
 import { signIn } from "./auth.js";
 import { initChat } from "./chat.js";
 import { initDrive } from "./drive.js";
+import { initMachine } from "./machine.js";
 import { initMcp, renderEndpoints } from "./mcp.js";
 import { initMedia } from "./media.js";
 import { initModels, onTelemetry } from "./models.js";
@@ -64,6 +65,7 @@ async function start() {
   initMedia();
   initDrive();
   initSettings();
+  initMachine();
   initTasks();
   initSkills();
   initApi();

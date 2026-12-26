@@ -1,12 +1,15 @@
 """What the model can do from a chat, and how it knows about it."""
 import re
-from typing import List
+import threading
+from typing import List, Optional
 
 from ..engine.template import text_of
 from ..mcp.client import ServerConfig
 from ..skills.store import Skill, slugify
 from ..tasks.memory import function_tool
-from .builtin_tools import USE_SKILL, WEB_SEARCH, tool_runner
+from .builtin_tools import MACHINE_INFO, READ_WEB_PAGE, USE_SKILL, WEB_SEARCH, tool_runner
+from .machine import NAMES as MACHINE_TOOLS
+from .machine import Machine
 
 APPROVAL_TOOLS = ("connect_mcp_server",)
 MAX_LISTED_TOOLS = 25
@@ -22,7 +25,8 @@ ABOUT_ITSELF = re.compile(
 CHAT_TOOLS = [
     function_tool(
         "start_task",
-        "Start a long job in the background: many steps, research, or anything that should keep running on its own.",
+        "Start a long job in the background: many steps, research, or anything that should keep running on its own. "
+        "Not for a question you can answer now with one or two tool calls.",
         {"goal": {"type": "string", "description": "Everything needed to do the job, since the chat is not visible to it"}},
         ["goal"],
     ),
@@ -34,7 +38,8 @@ CHAT_TOOLS = [
     ),
     function_tool(
         "create_skill",
-        "Save a new skill so you keep a way of working for every later chat. Use it when the user teaches you something to remember.",
+        "Save a skill, so you keep a way of working for every later chat. Use it when the user teaches you something to remember. "
+        "To improve a skill you have, use its name and give the complete new instructions. The old version is kept.",
         {
             "name": {"type": "string", "description": "Short name"},
             "description": {"type": "string", "description": "One sentence on what it does and when to use it"},
@@ -55,19 +60,24 @@ CHAT_TOOLS = [
 
 
 class ChatTools:
-    def __init__(self, manager, registry, skills, tasks):
+    def __init__(self, manager, registry, skills, tasks, machine: Optional[Machine] = None):
         self.manager = manager
         self.registry = registry
         self.skills = skills
         self.tasks = tasks
-        self.external = tool_runner(registry, skills)
+        self.machine = machine
+        self.external = tool_runner(manager, registry, skills)
 
     def definitions(self) -> List[dict]:
         """Rebuilt on every step, so a server connected mid-chat is usable at once."""
-        tools = [WEB_SEARCH] + CHAT_TOOLS + self.registry.openai_tools()
+        tools = [WEB_SEARCH, READ_WEB_PAGE, MACHINE_INFO] + CHAT_TOOLS + self.registry.openai_tools()
+        if self.machine:
+            tools = tools + self.machine.definitions(attended=True)
         return tools + [USE_SKILL] if self.skills.needs_lookup(self._length()) else tools
 
-    def run(self, name: str, arguments: dict) -> dict:
+    def run(self, name: str, arguments: dict, cancel: Optional[threading.Event] = None) -> dict:
+        if self.machine and name in MACHINE_TOOLS:
+            return self.machine.run(name, arguments, cancel)
         handler = getattr(self, f"_{name}", None)
         if name in {t["function"]["name"] for t in CHAT_TOOLS} and handler:
             return handler(arguments)
@@ -84,8 +94,10 @@ class ChatTools:
         task = self.tasks.create(goal)
         return {
             "is_error": False,
-            "text": f"Task {task['id']} started in the background. Tell the user it is running. Do not wait for it.",
-            "ui": {"type": "task", "id": task["id"]},
+            "text": f"Task {task['id']} started in the background. "
+            "Its result will be sent to you in this chat when it ends, and you answer the user then. "
+            "For now, only tell the user that it is running.",
+            "ui": {"type": "task", "id": task["id"], "notify": True},
         }
 
     def _task_status(self, arguments: dict) -> dict:
@@ -114,8 +126,9 @@ class ChatTools:
         instructions = str(arguments.get("instructions", "")).strip()
         if not description or not instructions:
             return {"is_error": True, "text": "A skill needs a description and instructions."}
-        self.skills.save(Skill(name, description, instructions))
-        return {"is_error": False, "text": f"Skill '{name}' saved and on.", "ui": {"type": "skill", "name": name}}
+        known = self.skills.get(name) is not None
+        self.skills.save(Skill(name, description, instructions), origin="model")
+        return {"is_error": False, "text": f"Skill '{name}' {'improved' if known else 'saved'} and on.", "ui": {"type": "skill", "name": name}}
 
     def _connect_mcp_server(self, arguments: dict) -> dict:
         name = slugify(str(arguments.get("name", "")))
@@ -152,10 +165,13 @@ class ChatTools:
         ]
         if tools_on:
             lines.append(
-                "\nYou decide when to use these. Search the web for current facts. For a big job with many steps, "
+                "\nYou decide when to use these. For current facts, search the web and read the best pages with read_web_page. Call machine_info for questions about the machine you run on. For a big job with many steps, "
                 "call start_task. To remember a way of working, call create_skill. "
+                "When a skill turns out wrong or the user corrects you on it, improve that skill the same way. "
                 "If the user gives an MCP server URL, call connect_mcp_server."
             )
+            if self.machine:
+                lines.append(f"\n{self.machine.guidance(attended=True)}")
         else:
             lines.append("\nTools are switched off in this chat, so you cannot use any of these right now. Say so if asked.")
         return "\n".join(lines)
@@ -165,7 +181,8 @@ class ChatTools:
         if last is None or not ABOUT_ITSELF.search(text_of(messages[last]["content"])):
             return messages
         skills = ", ".join(s["name"] for s in self.skills.describe_all() if s["enabled"]) or "none yet"
-        note = f"(Facts from the app, true right now. MCP servers connected to you:\n{self._servers_text()}\nYour skills: {skills})"
+        work = "\nYou can also search and read the web, write files and run commands on this machine" if self.machine and self.machine.mode != "off" else ""
+        note = f"(Facts from the app, true right now. MCP servers connected to you:\n{self._servers_text()}\nYour skills: {skills}{work})"
         content = messages[last]["content"]
         if isinstance(content, list):
             content = content + [{"type": "text", "text": f"\n\n{note}"}]

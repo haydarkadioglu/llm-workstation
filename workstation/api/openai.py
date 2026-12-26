@@ -254,25 +254,22 @@ async def _stream(manager: ModelManager, prompt: Prompt, base: dict, include_usa
 
 
 def _model_entry(manager: ModelManager) -> dict:
-    return {
-        "id": manager.model_id,
-        "object": "model",
-        "created": 0,
-        "owned_by": "llm-workstation",
-        "context_length": manager.backend.capabilities.context_length,
-    }
+    entry = {"id": manager.model_id, "object": "model", "created": 0, "owned_by": "llm-workstation"}
+    if manager.backend:
+        return {**entry, "kind": "text", "context_length": manager.backend.capabilities.context_length}
+    return {**entry, "kind": manager.pipeline_kind}
 
 
 @router.get("/v1/models")
 def list_models(request: Request):
     manager = request.app.state.manager
-    return {"object": "list", "data": [_model_entry(manager)] if manager.backend else []}
+    return {"object": "list", "data": [_model_entry(manager)] if manager.model_id else []}
 
 
 @router.get("/v1/models/{model_id:path}")
 def get_model(model_id: str, request: Request):
     manager = request.app.state.manager
-    if not manager.backend or manager.model_id != model_id:
+    if not manager.model_id or manager.model_id != model_id:
         raise ApiError(404, f"The model '{model_id}' is not loaded.", "model_not_found")
     return _model_entry(manager)
 

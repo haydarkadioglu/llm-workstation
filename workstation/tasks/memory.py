@@ -83,7 +83,13 @@ class TaskMemory:
         return {"is_error": False, "text": "Saved."}
 
     def _finish_task(self, arguments: dict) -> dict:
-        self.task["result"] = str(arguments.get("summary", "")).strip()
+        # Models sometimes name the field differently, or finish without saying what they found.
+        texts = [arguments.get("summary"), *arguments.values()]
+        result = next((t.strip() for t in texts if isinstance(t, str) and t.strip()), "")
+        if not result and not self.task.get("asked_for_result"):
+            self.task["asked_for_result"] = True
+            return {"is_error": True, "text": "Call finish_task again with the final result for the user in summary."}
+        self.task["result"] = result or "\n".join(self.task["notes"])
         self.task["finished"] = True
         return {"is_error": False, "text": "Task finished."}
 

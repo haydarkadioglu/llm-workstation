@@ -1,6 +1,10 @@
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from workstation.api import skills as skills_api
 from workstation.skills.generate import draft_skill
+from workstation.skills.learn import learn_from_task
 from workstation.skills.store import Skill, SkillStore, parse_skill, slugify
 
 
@@ -123,3 +127,104 @@ def test_refinement_sends_the_current_skill(make_manager):
     skill = draft_skill(manager, "make it shorter", "OLD SKILL TEXT", "keep-this-name")
     assert "OLD SKILL TEXT" in manager.backend.prompts[0][1]["content"]
     assert skill.name == "keep-this-name"
+
+
+# Getting better over time
+
+
+def test_a_change_can_be_undone(store):
+    store.save(sample())
+    store.save(Skill("weekly-report", "New.", "# Worse"), origin="model")
+    assert store.describe_all()[0]["versions"] == 1 and store.describe_all()[0]["origin"] == "model"
+    assert store.go_back("weekly-report").instructions == sample().instructions
+    assert store.describe_all()[0]["versions"] == 0 and store.describe_all()[0]["origin"] == "user"
+    assert store.go_back("weekly-report") is None
+
+
+def test_saving_the_same_text_keeps_no_version(store):
+    store.save(sample())
+    store.save(sample())
+    assert store.describe_all()[0]["versions"] == 0
+
+
+def test_skill_folders_from_other_agents(store):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("repo/README.md", "# About")
+        archive.writestr("repo/tidy-up/SKILL.md", "Put things back.")
+        archive.writestr("repo/tidy-up/reference.md", "# More")
+    assert [s.name for s in store.import_zip(buffer.getvalue())] == ["tidy-up"]
+
+
+def task(**changes):
+    events = [
+        {"type": "tool_call", "name": "run_command", "arguments": {"command": "pytest"}},
+        {"type": "tool_result", "name": "run_command", "is_error": True, "text": "no module named pytest"},
+    ]
+    return {"id": "t1", "goal": "Test the app", "plan": [], "notes": ["install first"], "events": events, "result": "ok", **changes}
+
+
+LEARNED = "---\nname: run-tests\ndescription: Runs tests.\n---\n1. Install pytest first."
+
+
+def test_a_finished_task_becomes_a_skill(store, make_manager):
+    manager = make_manager([LEARNED])
+    assert learn_from_task(manager, store, task()).name == "run-tests"
+    assert store.describe_all()[0]["origin"] == "task" and "run-tests" in store.enabled()
+    prompt = manager.backend.prompts[0][1]["content"]
+    assert "failed: no module named pytest" in prompt and "install first" in prompt
+
+
+@pytest.mark.parametrize("reply", ["NOTHING", "<think>hm</think>NOTHING", "There is nothing to keep here.", ""])
+def test_nothing_learned_saves_nothing(store, make_manager, reply):
+    assert learn_from_task(make_manager([reply]), store, task()) is None
+    assert store.all() == []
+
+
+def test_learning_adds_to_a_skill_instead_of_replacing_it(store, make_manager):
+    store.save(Skill("run-tests", "Runs tests.", "1. Use python -m pytest."))
+    manager = make_manager([LEARNED, "---\nname: x\ndescription: Runs tests.\n---\n1. Install pytest.\n2. Use python -m pytest."])
+    learn_from_task(manager, store, task())
+    assert "Use python -m pytest." in manager.backend.prompts[1][1]["content"]  # the model saw the old text
+    assert "Install" in store.get("run-tests").instructions and store.describe_all()[0]["versions"] == 1
+
+
+def test_a_skill_that_is_off_is_left_alone(store, make_manager):
+    store.save(Skill("run-tests", "Runs tests.", "old"), enabled=False)
+    assert learn_from_task(make_manager([LEARNED]), store, task()) is None
+    assert store.get("run-tests").instructions == "old"
+
+
+@pytest.fixture
+def client(store, make_manager):
+    app = FastAPI()
+    app.include_router(skills_api.router)
+    app.state.skills, app.state.manager = store, make_manager([])
+    return TestClient(app)
+
+
+def test_skills_from_a_link(client, store, monkeypatch):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return LEARNED.split("---\n")[-1].encode(), "text/plain", url
+
+    monkeypatch.setattr(skills_api, "fetch", fetch)
+    reply = client.post("/api/skills/import", json={"url": "https://github.com/a/b/blob/main/skills/run-tests/SKILL.md"})
+    assert reply.json()["imported"] == ["run-tests"]
+    assert asked == ["https://raw.githubusercontent.com/a/b/main/skills/run-tests/SKILL.md"]
+    monkeypatch.setattr(skills_api, "fetch", lambda url: (b"<html>", "text/html", url))
+    assert client.post("/api/skills/import", json={"url": "https://example.com"}).status_code == 400
+
+
+def test_learning_switch_and_undo_over_http(client, store):
+    assert client.get("/api/skills/learning").json() == {"on": True}
+    assert client.put("/api/skills/learning", json={"on": False}).json() == {"on": False}
+    assert store.learning is False
+    store.save(sample())
+    assert client.post("/api/skills/weekly-report/undo").status_code == 409
+    assert client.post("/api/skills/nope/undo").status_code == 404

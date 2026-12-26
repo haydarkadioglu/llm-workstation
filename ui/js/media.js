@@ -1,128 +1,213 @@
-import { $, api, el, readFileAsDataUrl, showError } from "./util.js";
+import { $, api, el, showError, toast } from "./util.js";
 
-const selected = new Set();
-let videoTask = null;
+const POLL_MS = 1500;
+const ACTIVE = ["queued", "running"];
+const PAGES = { image: "image", video: "video", render: "video" };
 
-function download(url, name) {
-  return el("a", { href: url, download: name, textContent: "Save" });
+/** Chosen clips, in the order they were ticked. */
+let selected = [];
+let polling = false;
+
+function number(id) {
+  return $(id).value === "" ? null : Number($(id).value);
 }
 
-async function generateImage(event) {
-  event.preventDefault();
-  $("imageGo").disabled = true;
-  $("imageGo").textContent = "Generating...";
-  const prompt = $("imagePrompt").value.trim();
-  try {
-    const { image_base64: image } = await api.post("/api/image/generate", {
-      prompt,
-      negative_prompt: $("imageNegative").value,
-      steps: Number($("imageSteps").value),
-      guidance_scale: Number($("imageGuidance").value),
-      width: Number($("imageWidth").value),
-      height: Number($("imageHeight").value),
-    });
-    $("imageGallery").prepend(
-      el(
-        "figure",
-        {},
-        el("img", { src: image, alt: prompt }),
-        el("figcaption", {}, el("span", { textContent: prompt, title: prompt }), download(image, "image.png")),
-      ),
-    );
-  } catch (err) {
-    showError(err);
-  }
-  $("imageGo").disabled = false;
-  $("imageGo").textContent = "Generate";
+function options(prefix) {
+  const fields = {
+    prompt: $(`${prefix}Prompt`).value.trim(),
+    negative_prompt: $(`${prefix}Negative`).value,
+    steps: number(`${prefix}Steps`),
+    guidance_scale: number(`${prefix}Guidance`),
+    width: number(`${prefix}Width`),
+    height: number(`${prefix}Height`),
+    seed: number(`${prefix}Seed`),
+    fast: $(`${prefix}Fast`).checked,
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null));
 }
 
-function addVideo(url, caption) {
-  const checkbox = el("input", {
+async function upload(file) {
+  const response = await fetch(`/v1/media?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error?.message || response.statusText);
+  return body;
+}
+
+async function start(kind, payload) {
+  await api.post(`/v1/media/jobs/${kind}`, payload);
+  poll();
+}
+
+function showSelection() {
+  document.querySelectorAll("#videoGallery [data-id]").forEach((box) => {
+    const place = selected.indexOf(box.dataset.id);
+    box.checked = place >= 0;
+    box.nextSibling.textContent = place >= 0 ? `${place + 1}` : "";
+  });
+  $("mergeRow").classList.toggle("hidden", !selected.length);
+  $("mergeVideos").textContent = selected.length > 1 ? `Join ${selected.length} clips` : "Make video";
+}
+
+function selectBox(item) {
+  const box = el("input", {
     type: "checkbox",
-    title: "Select for merging",
+    title: "Choose for joining. Clips follow each other in the order you tick them.",
+    "data-id": item.id,
     onchange: (event) => {
-      event.target.checked ? selected.add(url) : selected.delete(url);
-      $("mergeRow").classList.toggle("hidden", selected.size < 2);
+      selected = selected.filter((id) => id !== item.id);
+      if (event.target.checked) selected.push(item.id);
+      showSelection();
     },
   });
-  checkbox.setAttribute("aria-label", `Select ${caption}`);
-  $("videoGallery").prepend(
+  box.setAttribute("aria-label", `Choose ${item.prompt}`);
+  return el("label", { class: "pick" }, box, el("span"));
+}
+
+function continueFrom(item) {
+  $("videoStart").value = item.id;
+  $("videoStartName").textContent = `Goes on from: ${item.prompt || "a clip"}`;
+  $("videoStartRow").classList.remove("hidden");
+  location.hash = "video";
+  $("videoPrompt").focus();
+}
+
+function clearStart() {
+  $("videoStart").value = "";
+  $("videoImage").value = "";
+  $("videoStartRow").classList.add("hidden");
+}
+
+async function remove(item) {
+  if (!confirm("Delete this file from the server?")) return;
+  await api.del(`/v1/media/${item.id}`).catch(showError);
+  selected = selected.filter((id) => id !== item.id);
+  refreshGallery();
+}
+
+function card(item) {
+  const video = item.kind === "video";
+  const view = video
+    ? el("video", { src: item.path, controls: true, loop: true, preload: "metadata" })
+    : el("img", { src: item.path, alt: item.prompt, loading: "lazy" });
+  const name = `${item.joined ? "Joined: " : ""}${item.prompt || "Untitled"}`;
+  return el(
+    "figure",
+    {},
+    view,
+    el("figcaption", {}, video ? selectBox(item) : null, el("span", { class: "caption", textContent: name, title: name })),
     el(
-      "figure",
-      {},
-      el("video", { src: url, controls: true, loop: true }),
-      el("figcaption", {}, checkbox, el("span", { textContent: caption, title: caption }), download(url, "video.mp4")),
+      "div",
+      { class: "figure-actions" },
+      el("button", { type: "button", class: "link", textContent: video ? "Continue" : "Animate", onclick: () => continueFrom(item) }),
+      el("a", { href: item.path, download: item.file, textContent: "Save" }),
+      el("button", { type: "button", class: "link", textContent: "Delete", onclick: () => remove(item) }),
     ),
   );
 }
 
-function setVideoBusy(busy) {
-  $("videoGo").disabled = busy;
-  $("videoCancel").classList.toggle("hidden", !busy);
-  $("videoBar").classList.toggle("hidden", !busy);
-  $("videoStatus").classList.toggle("hidden", !busy);
+async function refreshGallery() {
+  const items = await api.get("/v1/media").catch(() => null);
+  if (!items) return;
+  for (const [kind, id] of [["image", "imageGallery"], ["video", "videoGallery"]]) {
+    $(id).replaceChildren(...items.filter((item) => item.kind === kind).map(card));
+  }
+  showSelection();
 }
 
-async function pollVideo(taskId, prompt) {
-  try {
-    const task = await api.get(`/api/video/status/${taskId}`);
-    $("videoBarFill").style.width = `${task.progress_pct}%`;
-    $("videoStatus").textContent = `Step ${task.current_step} of ${task.total_steps}`;
-    if (task.status === "processing") {
-      setTimeout(() => pollVideo(taskId, prompt), 1500);
-      return;
+function jobRow(job) {
+  return el(
+    "div",
+    { class: "job" },
+    el("div", { class: "job-line" },
+      el("span", { class: "caption", textContent: job.prompt }),
+      el("span", { class: "muted", textContent: job.status === "queued" ? "Waiting" : job.detail }),
+      el("button", {
+        type: "button",
+        class: "link",
+        textContent: "Stop",
+        onclick: () => api.post(`/v1/media/jobs/${job.id}/cancel`).catch(showError),
+      }),
+    ),
+    el("div", { class: "progress" }, el("div", { style: `width:${job.progress}%` })),
+  );
+}
+
+const seen = new Map();
+
+/** Follows every job, also those that a client on another computer started. */
+async function poll() {
+  if (polling) return;
+  polling = true;
+  let more = true;
+  while (more) {
+    const jobs = await api.get("/v1/media/jobs").catch(() => null);
+    if (!jobs) break;
+    const active = jobs.filter((job) => ACTIVE.includes(job.status)).reverse();
+    for (const page of ["image", "video"]) {
+      $(`${page}Jobs`).replaceChildren(...active.filter((job) => PAGES[job.type] === page).map(jobRow));
     }
-    if (task.status === "completed") addVideo(task.result, prompt);
-    else showError(new Error(task.error));
-  } catch (err) {
-    showError(err);
+    let changed = false;
+    for (const job of jobs) {
+      const before = seen.get(job.id);
+      const now = `${job.status} ${job.media.length}`;
+      if (before === now) continue;
+      seen.set(job.id, now);
+      changed = true;
+      if (before && job.status === "failed") showError(new Error(job.error));
+    }
+    if (changed) refreshGallery();
+    more = active.length > 0;
+    if (more) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
-  videoTask = null;
-  setVideoBusy(false);
+  polling = false;
 }
 
-async function generateVideo(event) {
-  event.preventDefault();
-  const prompt = $("videoPrompt").value.trim();
+function submit(button, action) {
+  return async (event) => {
+    event.preventDefault();
+    $(button).disabled = true;
+    try {
+      await action();
+    } catch (err) {
+      showError(err);
+    }
+    $(button).disabled = false;
+  };
+}
+
+async function makeVideo() {
+  const scenes = $("videoScenes").value.split("\n").map((line) => line.trim()).filter(Boolean);
+  const payload = { ...options("video"), scenes };
+  for (const [key, id] of [["frames", "videoFrames"], ["fps", "videoFps"]]) {
+    if (number(id) !== null) payload[key] = number(id);
+  }
   const [file] = $("videoImage").files;
-  try {
-    const { task_id: taskId } = await api.post("/api/video/generate", {
-      prompt,
-      negative_prompt: $("videoNegative").value,
-      steps: Number($("videoSteps").value),
-      frames: Number($("videoFrames").value),
-      fps: Number($("videoFps").value),
-      image: file ? await readFileAsDataUrl(file) : null,
-    });
-    videoTask = taskId;
-    $("videoBarFill").style.width = "0";
-    $("videoStatus").textContent = "Starting...";
-    setVideoBusy(true);
-    pollVideo(taskId, prompt);
-  } catch (err) {
-    showError(err);
-  }
+  if (file) payload.start_from = (await upload(file)).id;
+  else if ($("videoStart").value) payload.start_from = $("videoStart").value;
+  await start("video", payload);
+  clearStart();
 }
 
-async function mergeVideos() {
-  $("mergeVideos").disabled = true;
-  try {
-    const { video_base64: video } = await api.post("/api/video/merge", {
-      video_base64_list: [...selected],
-      fps: Number($("videoFps").value),
-    });
-    addVideo(video, "Merged video");
-  } catch (err) {
-    showError(err);
-  }
-  $("mergeVideos").disabled = false;
+async function joinClips() {
+  const [music] = $("joinMusic").files;
+  await start("render", {
+    clips: selected.map((id) => ({ id })),
+    crossfade: number("joinFade") || 0,
+    music: music ? (await upload(music)).id : null,
+  });
+  selected = [];
+  $("joinMusic").value = "";
+  showSelection();
+  toast("Joining the clips");
 }
 
 export function initMedia() {
-  $("imageForm").addEventListener("submit", generateImage);
-  $("videoForm").addEventListener("submit", generateVideo);
-  $("videoCancel").addEventListener("click", () => {
-    if (videoTask) api.post(`/api/video/cancel/${videoTask}`).catch(showError);
-  });
-  $("mergeVideos").addEventListener("click", mergeVideos);
+  $("imageForm").addEventListener("submit", submit("imageGo", () => start("image", { ...options("image"), count: number("imageCount") || 1 })));
+  $("videoForm").addEventListener("submit", submit("videoGo", makeVideo));
+  $("mergeVideos").addEventListener("click", submit("mergeVideos", joinClips));
+  $("videoStartClear").addEventListener("click", clearStart);
+  window.addEventListener("hashchange", () => ["#image", "#video"].includes(location.hash) && (refreshGallery(), poll()));
+  setInterval(() => ["#image", "#video"].includes(location.hash) && poll(), 5000);
+  refreshGallery();
+  poll();
 }

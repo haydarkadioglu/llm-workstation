@@ -49,6 +49,47 @@ def test_notes_explain_what_is_slow():
     assert placement.describe(0, 96, 1000, 12000) == ("CPU", "")
 
 
+# A 35B mixture of experts with a long trained context.
+LONG = {
+    "general.architecture": "moe", "moe.block_count": "40", "moe.context_length": "262144", "moe.embedding_length": "2048",
+    "moe.attention.head_count": "16", "moe.attention.head_count_kv": "2",
+    "moe.attention.key_length": "256", "moe.attention.value_length": "256",
+}
+
+
+def fills(vram, size=20000, **kwargs):
+    context, compact = placement.plan_context(LONG, 262144, size, [vram], "auto", **kwargs)
+    used = size + placement.GPU_RESERVE_MB + 41 * placement.chat_memory_mb(LONG, context, compact)
+    return context, compact, used
+
+
+def test_the_context_uses_the_memory_the_model_leaves_free():
+    context, compact, used = fills(39500)
+    assert context > 131072 and not compact and 30000 < used < 39500
+    assert fills(80000)[0] == 262144  # never more than the model was trained for
+    tight, compact, used = fills(24000)
+    assert 32768 < tight < context and compact and used < 24000
+
+
+def test_a_context_the_user_chose_is_kept():
+    assert fills(39500, wanted=65536)[:2] == (65536, False)
+    assert fills(22500, wanted=32768)[:2] == (32768, True)
+
+
+def test_context_without_room_on_the_gpu():
+    assert fills(15000)[0] == placement.SPLIT_CTX
+    assert placement.plan_context(LONG, 262144, 2000, [], "auto") == (8192, False)
+    assert placement.plan_context(LONG, 262144, 2000, [15000], 0) == (8192, False)
+    assert placement.plan_context({}, 0, 2000, [15000], "auto") == (32768, False)
+
+
+def test_a_long_context_is_shortened_before_layers_leave_the_gpu():
+    tries = placement.load_plan(262144, 41, 41, True, True)
+    assert tries[0] == (262144, 41, True)
+    assert [t for t in tries if t[1] < 41][0][0] == 32768
+    assert not any(compact for _, _, compact in tries[1:])
+
+
 @pytest.fixture
 def llama(monkeypatch):
     """Stands in for llama.cpp and refuses more GPU layers than it has room for."""

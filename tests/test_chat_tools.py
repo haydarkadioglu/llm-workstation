@@ -104,7 +104,14 @@ def test_chat_can_start_a_background_task(setup):
     created = list(ctx.tasks.tasks.values())
     assert created[0]["goal"] == "Audit prices" and created[0]["status"] == "queued"
     ui = next(e for e in events if e["type"] == "tool_result")["ui"]
-    assert ui == {"type": "task", "id": created[0]["id"]}
+    assert ui == {"type": "task", "id": created[0]["id"], "notify": True}
+
+
+def test_chat_and_tasks_can_read_the_machine(setup):
+    ctx = setup([call("machine_info"), "Done."])
+    text = next(e for e in chat(ctx) if e["type"] == "tool_result")["text"]
+    assert "RAM:" in text and "GPU" in text and "fake/model" in text
+    assert "machine_info" in {t["function"]["name"] for t in ctx.tasks._tools()}
 
 
 def test_chat_can_check_on_a_task(setup):

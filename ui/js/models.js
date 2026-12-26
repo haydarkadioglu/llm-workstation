@@ -3,10 +3,15 @@ import { $, api, el, showError, store, toast } from "./util.js";
 
 const MEDIA_PRESETS = {
   image: [
-    ["Stable Diffusion 1.5", "runwayml/stable-diffusion-v1-5"],
-    ["Stable Diffusion 2.1", "stabilityai/stable-diffusion-2-1"],
+    ["Z-Image Turbo", "Tongyi-MAI/Z-Image-Turbo"],
+    ["Qwen Image", "Qwen/Qwen-Image"],
+    ["Stable Diffusion XL", "stabilityai/stable-diffusion-xl-base-1.0"],
   ],
-  video: [["Text to Video 1.7B", "damo-vilab/text-to-video-ms-1.7b"]],
+  video: [
+    ["Wan 2.2 5B, continues clips", "Wan-AI/Wan2.2-TI2V-5B-Diffusers"],
+    ["LTX Video, continues clips", "Lightricks/LTX-Video"],
+    ["Wan 2.1 1.3B, small", "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"],
+  ],
 };
 
 export let telemetry = null;
@@ -278,7 +283,7 @@ async function fillSavedSettings() {
   const id = $("loadId").value.trim();
   if (!id) return;
   const saved = await api.get(`/api/model/settings?model_id=${encodeURIComponent(id)}`).catch(() => ({}));
-  $("loadCtx").value = saved.n_ctx ?? "";
+  $("loadCtx").value = saved.n_ctx || "";
   fillPlace(saved.gpu_share ?? "auto");
   $("loadPrecision").value = saved.precision ?? "auto";
   syncLoadForm();
@@ -331,7 +336,7 @@ export function initModels() {
   $("loadForm").addEventListener("submit", (event) => {
     event.preventDefault();
     const options = {};
-    if ($("loadCtx").value) options.n_ctx = Number($("loadCtx").value);
+    options.n_ctx = Number($("loadCtx").value) || 0; // 0 goes back to automatic
     if (!$("loadPrecision").disabled) options.precision = $("loadPrecision").value;
     if (!$("loadPlace").disabled) options.gpu_share = chosenPlace();
     loadModel($("loadId").value.trim(), "text", options);

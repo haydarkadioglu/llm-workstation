@@ -6,7 +6,7 @@ from . import placement
 from .base import Capabilities, ChatBackend, GenerationParams, Message, SpeedMeter, Usage
 from .template import CHATML_TEMPLATE, ChatRenderer, normalize_messages, supports_tools
 
-MIN_CTX = 2048
+COMPACT_TYPE = 8  # GGML_TYPE_Q8_0
 QUANT_RE = re.compile(r"(?<![a-z0-9])(i?q\d(?:_[a-z0-9]+)*|bf16|fp?16|f32)(?![a-z0-9])", re.IGNORECASE)
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
@@ -33,15 +33,6 @@ def shard_names(filename: str) -> List[str]:
     total = int(match.group(2))
     prefix = filename[: match.start()]
     return [f"{prefix}-{i:05d}-of-{total:05d}.gguf" for i in range(1, total + 1)]
-
-
-def default_n_ctx(train_ctx: int, free_vram_mb: Optional[float], file_size_mb: float) -> int:
-    if free_vram_mb is None:
-        budget = 8192
-    else:
-        spare = free_vram_mb - file_size_mb
-        budget = 32768 if spare > 8000 else 16384 if spare > 3000 else 8192
-    return max(MIN_CTX, min(train_ctx or budget, budget))
 
 
 def quant_name(filename: str) -> str:
@@ -79,24 +70,25 @@ class GgufBackend(ChatBackend):
 
         arch = metadata.get("general.architecture", "")
         train_ctx = int(metadata.get(f"{arch}.context_length", 0) or 0)
-        wanted = n_ctx or default_n_ctx(train_ctx, sum(free_vram) if free_vram else None, size_mb)
-
         offloads = llama_cpp.llama_supports_gpu_offload()
+        wanted, compact = placement.plan_context(metadata, train_ctx, size_mb, free_vram if offloads else [], gpu_share, n_ctx)
         automatic = gpu_share == "auto"
         total = placement.layer_count(metadata)
         if not free_vram or not offloads:
             layers = 0
         elif automatic:
-            layers = placement.layers_that_fit(metadata, size_mb, free_vram, wanted)
+            layers = placement.layers_that_fit(metadata, size_mb, free_vram, wanted, compact)
         else:
             layers = placement.layers_for_share(gpu_share, total)
 
         self.llm = None
         last_error = None
-        for size, layers in placement.attempts(wanted, layers, automatic):
+        for size, layers, compact in placement.load_plan(wanted, layers, total, automatic, compact):
+            memory = dict(type_k=COMPACT_TYPE, type_v=COMPACT_TYPE) if compact else {}
             try:
                 self.llm = llama_cpp.Llama(
-                    model_path=path, n_gpu_layers=layers, n_ctx=size, n_batch=512, verbose=False
+                    model_path=path, n_gpu_layers=layers, n_ctx=size, n_batch=512, flash_attn=bool(layers),
+                    verbose=False, **memory,
                 )
                 break
             except ValueError as err:

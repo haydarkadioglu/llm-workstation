@@ -128,8 +128,3 @@ def test_chat_persistence(client_for):
 
 def test_chat_id_cannot_escape_directory(client_for):
     assert client_for(["x"]).get("/api/chats/..%2F..%2Fsecret").status_code in (400, 404)
-
-
-def test_video_needs_video_pipeline(client_for):
-    response = client_for(["x"]).post("/api/video/generate", json={"prompt": "p"})
-    assert response.status_code == 400

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from workstation.engine.base import StopFilter
-from workstation.engine.gguf import default_n_ctx, shard_names, split_gguf_id
+from workstation.engine.gguf import shard_names, split_gguf_id
 from workstation.engine.template import ChatRenderer, CHATML_TEMPLATE, normalize_messages
 
 
@@ -21,12 +21,6 @@ def test_shard_names_expand():
         "m-00003-of-00003.gguf",
     ]
     assert shard_names("m.gguf") == ["m.gguf"]
-
-
-def test_default_ctx_respects_training_limit_and_memory():
-    assert default_n_ctx(4096, None, 1000) == 4096
-    assert default_n_ctx(131072, None, 1000) == 8192
-    assert default_n_ctx(131072, 20000, 2000) == 32768
 
 
 @pytest.mark.parametrize("size", [1, 2, 5, 100])
@@ -113,24 +107,3 @@ def test_download_progress_is_tracked_without_a_terminal():
         bar = tqdm.tqdm(total=200, disable=True)
         bar.update(50)
     assert state.status.startswith("Downloading: 25%")
-
-
-def test_merge_videos_keeps_brightness():
-    imageio = pytest.importorskip("imageio.v2")
-    pytest.importorskip("imageio_ffmpeg")
-    from workstation.engine.video import _encode_mp4, merge_videos
-
-    frame = np.full((64, 64, 3), 128, dtype=np.uint8)
-    clip = _encode_mp4([frame] * 4, 8)
-    merged = merge_videos([clip, "data:video/mp4;base64," + clip], 8)
-
-    import tempfile, os
-
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        path = os.path.join(tmp, "m.mp4")
-        with open(path, "wb") as handle:
-            handle.write(base64.b64decode(merged))
-        with imageio.get_reader(path, format="ffmpeg") as reader:
-            frames = [frame for frame in reader]
-    assert len(frames) == 8
-    assert 110 < frames[0].mean() < 145

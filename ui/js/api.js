@@ -54,6 +54,37 @@ for chunk in stream:
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "messages": [{"role": "user", "content": "Hello"}]}'`,
   },
+  agent: {
+    label: "Images and videos (MCP)",
+    hint: "Lets an agent on your computer make images and videos here, continue clips and join them. This line is for Claude Code. Other agents need the address and the header in it.",
+    build: ({ base }, key) => `claude mcp add --transport http workstation ${base}/mcp --header "Authorization: Bearer ${key}"`,
+  },
+  agentConfig: {
+    label: "Images and videos in opencode",
+    hint: "Add this to opencode.json.",
+    build: ({ base }, key) =>
+      JSON.stringify(
+        { mcp: { workstation: { type: "remote", url: `${base}/mcp`, oauth: false, headers: { Authorization: `Bearer ${key}` } } } },
+        null,
+        2,
+      ),
+  },
+  images: {
+    label: "Images (curl)",
+    hint: "The OpenAI image API. n, size, seed, steps, guidance_scale and negative_prompt are optional.",
+    build: ({ base }, key) => `curl ${base}/images/generations \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt": "A lighthouse at dawn", "response_format": "url"}'`,
+  },
+  videos: {
+    label: "Videos (curl)",
+    hint: "The answer has the job's id. Ask for /v1/media/jobs/ID until its status is completed, then open the url of its last file.",
+    build: ({ base }, key) => `curl ${base}/media/jobs/video \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt": "A boat leaves the harbour", "scenes": ["The boat meets a storm", "The sea is calm again"]}'`,
+  },
   other: {
     label: "Other apps",
     hint: "Pick “OpenAI compatible” as the provider and fill these in.",
@@ -83,6 +114,7 @@ export function onApiTelemetry(telemetry) {
   const next = {
     base: `${telemetry.cloudflare_url || location.origin}/v1`,
     model: telemetry.model_kind === "text" ? telemetry.current_model : null,
+    media: telemetry.model_kind === "text" ? null : telemetry.current_model,
     context: telemetry.context_length,
   };
   if (JSON.stringify(next) === JSON.stringify(state) && $("apiBase").textContent) return;
@@ -92,9 +124,13 @@ export function onApiTelemetry(telemetry) {
   $("apiLocalHint").classList.toggle("hidden", !local);
   $("apiModel").textContent = state.model
     ? `${state.model}, ${state.context.toLocaleString()} tokens of context.`
-    : "No chat model is loaded, so requests fail until you load one in My models.";
+    : state.media
+      ? `${state.media} is loaded, so image or video requests work. Chat requests need a chat model.`
+      : "No model is loaded, so requests fail until you load one.";
   // Coding agents send several thousand tokens of instructions before the first question.
   $("apiContextHint").classList.toggle("hidden", !state.model || state.context >= 16384);
+  if (state.media && !["agent", "agentConfig", "images", "videos"].includes(client)) client = "agent";
+  $("apiTest").classList.toggle("hidden", !state.model);
   renderSnippet();
 }
 

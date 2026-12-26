@@ -23,16 +23,25 @@ const DEFAULTS = {
   top_k: 40,
   min_p: 0.05,
   repeat_penalty: 1.1,
-  max_tokens: 2048,
+  max_tokens: 4096,
   persona: "short",
   system_prompt: PERSONAS.short[1],
   seed: "",
   stop: "",
-  max_steps: 10,
+  max_steps: 30,
   agent_mode: true,
 };
 
-let values = { ...DEFAULTS, ...store.get("params", {}) };
+/** Older versions stored their defaults too, and those are too small for working on a project. */
+function saved() {
+  const kept = store.get("params", {});
+  if (kept.version) return kept;
+  if (kept.max_steps === 10) delete kept.max_steps;
+  if (kept.max_tokens === 2048) delete kept.max_tokens;
+  return kept;
+}
+
+let values = { ...DEFAULTS, ...saved(), version: 2 };
 
 function save() {
   store.set("params", values);
@@ -97,7 +106,7 @@ export function initParams() {
     save();
   });
   $("resetParams").addEventListener("click", () => {
-    values = { ...DEFAULTS, agent_mode: values.agent_mode };
+    values = { ...DEFAULTS, agent_mode: values.agent_mode, version: 2 };
     save();
     sync();
   });

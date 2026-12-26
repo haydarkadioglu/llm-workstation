@@ -117,7 +117,7 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 ## Models
 
 - **GGUF** models run through llama.cpp and **Transformers** models load in the precision you choose. Each uses the chat template shipped with the model.
-- The context size is picked from the model and free VRAM, for GGUF and Transformers models alike. It can be set per model in the My models page, and is remembered.
+- The context size fills the VRAM that the model leaves free, up to what the model was trained for. When a GGUF model has little room, the chat memory is kept in 8 bits instead of 16, which roughly doubles the context. You can set a size per model in the My models page, and it is remembered; empty the field to go back to automatic.
 - **Models larger than the GPU** work as GGUF files. **Runs on** in the My models page is Auto by default: it puts as many layers on the GPU as fit and runs the rest from RAM. You can also pick the GPU only, RAM only, or your own split. The more runs from RAM, the slower the answers, and a model larger than GPU and RAM together is read from disk, which is too slow for chatting. The store marks models that need both. This needs the CUDA build described in **GGUF on a GPU**.
 - Find models in the **Model store** or load them by name or link in **My models**. Image and video models also load in their own pages. One model runs at a time, so loading one replaces the current one.
 - **Precision** for Transformers models is yours to pick: 4-bit takes the least memory, 16-bit keeps the full quality, 8-bit sits in between. Auto uses 16-bit when it fits easily and 4-bit otherwise. Your choice is remembered per model, and **Measured speed** lists each precision apart. A GGUF file already has its precision, such as Q4_K_M in its name.
@@ -157,9 +157,56 @@ Tool use depends on the model. Use one trained for function calling, such as off
 
 Recognised call formats are Hermes/Qwen `<tool_call>` with JSON or the XML of Qwen 3.5 and later, Mistral `[TOOL_CALLS]`, Llama `<|python_tag|>` and plain JSON. Other formats, such as the Pythonic calls of LFM models, are not parsed yet.
 
+## Images and videos
+
+Load a model on the **Images** or **Videos** page. It takes the place of the chat model, since one model is loaded at a time. Diffusers uses the GPU without any setup. A model that is larger than the GPU keeps its waiting parts in RAM.
+
+- **Settings.** Fields left at *Auto* follow the model's own defaults, which suit it best. *Faster* reuses work between steps on models that support it, such as Flux, Qwen Image, Wan and LTX Video, for a slightly less exact picture.
+- **Longer videos.** Write one scene per line and they are made one after the other, then joined. With a model that can start from an image, each scene goes on from the last picture of the one before. **Continue** does the same for a finished clip. The single scenes are kept.
+- **Joining.** Tick clips in the order you want, add a crossfade or music, and join them. The clips' own sound is not kept.
+- **Files** are kept in `media` in the projects folder until you delete them. On Colab they are gone when the session ends, so save what you need.
+
+### From another computer
+
+The same API key that opens the chat API also opens these. The **API** tab has ready-made lines.
+
+**For an agent**, add the MCP server at `/v1/mcp`. The agent can then make images and videos, continue clips, upload files and join everything into one video:
+
+```bash
+claude mcp add --transport http workstation https://YOUR-SUBDOMAIN.trycloudflare.com/v1/mcp --header "Authorization: Bearer YOUR_API_KEY"
+```
+
+**Over HTTP**
+
+| Request | What it does |
+| --- | --- |
+| `POST /v1/images/generations` | The OpenAI image API. Answers when the image is ready |
+| `POST /v1/media/jobs/image`, `/video` or `/render` | Starts a job and returns its id |
+| `GET /v1/media/jobs/ID` | Progress, and the files when it is done |
+| `POST /v1/media?name=song.mp3` | Uploads a picture, clip or music. The file is the body |
+| `GET /v1/media` | Everything made or uploaded |
+
+Links to finished files (`/media/...`) open without a key, so that they work in a browser. Their names cannot be guessed, but anyone you give one to can open it.
+
+**To run your own commands there**, such as ffmpeg or a render script, connect the agent to `/mcp` with the app's password instead, and choose *Run without asking* in **Settings**. That gives the agent full control of the machine, so use it only with one you trust.
+
+## Working on the machine
+
+With **Tools** on, the model can write and edit files, run commands, install packages and fix what fails, on the server this app runs on. Ask for something like "make a small Flask site and test it".
+
+- **Permission.** You approve each command in the chat before it runs. **Settings** also offers *Run without asking* and *Off*. Background tasks run commands only with *Run without asking*, since nobody is there to approve.
+- **Where files go.** Each project gets a folder in `/content/projects` on Colab, elsewhere in `projects` in the app's own folder. Set `LLM_WORKSTATION_PROJECTS` to change it. Download a project as a ZIP from **Settings**; on Colab it is gone when the session ends.
+- **Packages.** `pip` installs into an environment shared by the projects, so it does not replace the app's own libraries.
+- **Stop.** Stopping an answer, or cancelling a task, also ends the command that is running and what it started. Files already written stay. A command may take 15 minutes at most, and servers do not stay up after it ends.
+- **Web.** The model reads public pages and online PDFs, but not addresses on your own network. The free search is often blocked and then falls back to Wikipedia. For full web search, save a [Tavily](https://app.tavily.com) key in **Settings**, or set `TAVILY_API_KEY`.
+
+The file tools cannot leave the projects folder. A command can: it has the rights of the user the app runs as, and could read the saved keys. The app's own tokens are only removed from its environment. A web page may also try to talk the model into something, so read a command before you allow it, and use *Run without asking* only on a machine you can throw away.
+
+These tools belong to the app's chat and tasks. A client on the API, such as opencode, brings its own tools and runs them on the computer it is on.
+
 ## Long tasks
 
-Tasks run in the background. Ask for a big job in the chat and the model starts one when it fits; it keeps working when the page or the chat is closed. Follow it under **Tasks** in the Chat page. Tasks run one at a time, and everything from web search to MCP tools is available to them.
+Tasks run in the background. Ask for a big job in the chat and the model starts one when it fits; it keeps working when the page or the chat is closed. When it ends, its result goes back to the chat that started it and the model tells you the outcome there. If that chat is closed, this happens when you open it again. Follow it under **Tasks** in the Chat page. Tasks run one at a time, and everything from web search to MCP tools is available to them.
 
 - **Task memory.** The model writes a plan and notes with its own tools. They are put back in front of it on every step, so the goal and what it has learned survive when old messages are trimmed from the context.
 - **Save and continue.** Every step is saved. A task that is stopped, fails, hits its step limit or is cut off by a restart can continue from the same point with **Continue**.
@@ -193,7 +240,9 @@ description: Writes a weekly report.
 2. Stay under 150 words.
 ```
 
-Use **Download** for one skill or **Download all** for a zip, and **Load from file** on any later run to bring back `.md` or `.zip` files. A skill only gives the model instructions, it does not run code. Every enabled skill takes up context, so switch off the ones you are not using.
+**Learning on its own.** After a longer background task, the model looks back and may write a skill or add to one it has. Such skills are marked, and **Undo** brings the earlier version back. The model can also improve a skill in the chat when you correct it. Switch learning off on the **Skills** page if you want to write them all yourself, and look at new ones now and then, since they are followed in every later chat.
+
+Use **Download** for one skill or **Download all** for a zip, and **Load from file** or a link on any later run to bring back `.md` or `.zip` files. The zip has one folder per skill with a `SKILL.md`, as Claude Code and opencode use them. Only that file is loaded, not scripts beside it. A skill only gives the model instructions, it does not run code. Every enabled skill takes up context, so switch off the ones you are not using.
 
 ## Google Drive
 
@@ -229,16 +278,16 @@ response = client.chat.completions.create(
 )
 ```
 
-**MCP server**: this app is also an MCP server at `/mcp` (Streamable HTTP), with `generate`, `load_model`, `unload_model` and `get_telemetry`.
+**MCP server**: this app is also an MCP server at `/mcp` (Streamable HTTP), with `generate`, `load_model`, `unload_model`, `get_telemetry`, the image and video tools, and the file and command tools. `/v1/mcp` has only the image and video tools and opens with an API key.
 
-It needs `Authorization: Bearer` with the app's password. API keys do not open it, because its tools can load models.
+It needs `Authorization: Bearer` with the app's password. API keys do not open it, because its tools can load models and run commands.
 
 ## Who can use it
 
 - **On the same machine**, nothing is asked.
 - **From anywhere else**, the app and `/mcp` need the password from the console link. `/v1` needs an API key, which opens nothing but `/v1`.
 - Revoke a key in the **API** tab and it stops working at once.
-- The app can run commands through MCP servers, so treat its password like the password of the server itself.
+- The app can run commands, so treat its password like the password of the server itself.
 
 ## Development
 
@@ -255,6 +304,7 @@ workstation/
   tasks/            background tasks, plan and notes, save and continue
   skills/           skill files and drafting
   mcp/              MCP client, server registry, this app's MCP server
+  media/            image and video jobs, their files
   hub/              Hugging Face cache, downloads, Google Drive
   api/              HTTP routes
   access.py         sign-in, API keys

@@ -198,7 +198,7 @@ class ModelManager:
         self.pipeline_kind = kind
 
     def _load_chat(self, model_id: str, token: Optional[str], options: dict) -> ChatBackend:
-        n_ctx = options.get("n_ctx")
+        n_ctx = options.get("n_ctx") or None  # 0 means automatic
         lower = model_id.lower()
         linked = is_url(model_id)
 
@@ -271,11 +271,18 @@ class ModelManager:
         with self.lock:
             return generate_image(self.require_pipeline("image"), **kwargs)
 
-    def generate_video(self, **kwargs) -> str:
-        from .video import generate_video
+    def generate_clip(self, **kwargs) -> list:
+        from .video import generate_clip
 
         with self.lock:
-            return generate_video(self.require_pipeline("video"), **kwargs)
+            return generate_clip(self.require_pipeline("video"), **kwargs)
+
+    def video_facts(self) -> dict:
+        from .diffusion import from_image
+        from .video import native_fps
+
+        pipeline = self.require_pipeline("video")
+        return {"fps": native_fps(pipeline), "starts_from_image": from_image(pipeline) is not None}
 
     def snapshot(self) -> dict:
         caps = self.backend.capabilities if self.backend else None
@@ -293,8 +300,8 @@ class ModelManager:
             "error_message": self.error_message,
             "tokens_per_sec": self.tokens_per_sec,
             "precision": self.backend.precision if self.backend else "",
-            "device": self.backend.device if self.backend else "",
-            "speed_note": self.backend.note if self.backend else "",
+            "device": self.backend.device if self.backend else getattr(self.pipeline, "device_text", ""),
+            "speed_note": self.backend.note if self.backend else getattr(self.pipeline, "speed_note", ""),
             "supports_tools": bool(caps and caps.tools),
             "is_vision": bool(caps and caps.vision),
             "context_length": caps.context_length if caps else 0,
