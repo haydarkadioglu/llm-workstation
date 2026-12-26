@@ -128,3 +128,15 @@ def test_chat_persistence(client_for):
 
 def test_chat_id_cannot_escape_directory(client_for):
     assert client_for(["x"]).get("/api/chats/..%2F..%2Fsecret").status_code in (400, 404)
+
+
+def test_a_long_chat_sends_its_summary_to_the_page(client_for):
+    messages = [{"role": r, "content": r * 60} for _ in range(8) for r in ("user", "assistant")] + [{"role": "user", "content": "now"}]
+    client = client_for(["- remembered", "- remembered", "Hi", "Hi", "Hi"], context_length=2100)
+    body = {"messages": messages, "max_tokens": 300, "summary": None}
+    events = [json.loads(e) for e in sse_events(client.post("/api/chat", json=body))]
+    made = next(e for e in events if e["type"] == "summary")
+    assert made["text"] == "- remembered" and events[-1]["type"] == "done"
+    body["summary"] = {"text": made["text"], "covered": made["covered"]}
+    events = [json.loads(e) for e in sse_events(client.post("/api/chat", json=body))]
+    assert not [e for e in events if e["type"] == "summary"]

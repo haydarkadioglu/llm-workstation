@@ -7,6 +7,7 @@ from ..engine.base import GenerationParams, Usage
 from ..engine.manager import ModelManager
 from .approvals import Approvals
 from .context import MIN_ANSWER_ROOM, ContextOverflow, clip_tool_result, fit_context
+from .summary import ChatSummary
 from .tool_format import StreamParser, ToolCall, legacy_messages, with_tool_guidance
 
 DEFAULT_MAX_STEPS = 10
@@ -87,11 +88,13 @@ def run_agent(
     max_steps: int = DEFAULT_MAX_STEPS,
     prepare: Callable[[List[dict]], List[dict]] = lambda messages: messages,
     approvals: Optional[Approvals] = None,
+    summary: Optional[ChatSummary] = None,
 ) -> Iterator[dict]:
     """Generate, execute any tool calls and repeat until the model answers.
 
     `tools` may be a function, read on every step so that tools gained mid-run are usable.
     `prepare` rewrites the messages before each step without touching the history.
+    `summary` stands in for the oldest messages once the chat fills the context.
     """
     history = list(messages)
     capabilities = manager.backend.capabilities
@@ -109,12 +112,22 @@ def run_agent(
         known = {t["function"]["name"] for t in current}
         # Last round has no tools, which forces a written answer out of the model.
         active = current if step < max_steps and not tools_spent else None
-        prompt_messages = prepare(history)
-        if active and native:
-            prompt_messages = with_tool_guidance(prompt_messages)
-        elif active:
-            prompt_messages = legacy_messages(prompt_messages, active)
         template_tools = active if native else None
+
+        def prompt() -> List[dict]:
+            shown = prepare(summary.view(history) if summary else history)
+            if active and native:
+                return with_tool_guidance(shown)
+            return legacy_messages(shown, active) if active else shown
+
+        prompt_messages = prompt()
+        if summary:
+            size = (capabilities.context_length, params.max_tokens)
+            if summary.is_due(manager.count_tokens(prompt_messages, template_tools), *size):
+                yield {"type": "summarizing"}
+                if summary.extend(history, *size, cancel):
+                    yield {"type": "summary", "text": summary.text, "covered": summary.covered}
+                    prompt_messages = prompt()
 
         fitted, used, dropped = fit_context(
             prompt_messages, template_tools, manager.count_tokens, capabilities.context_length, params.max_tokens

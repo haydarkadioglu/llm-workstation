@@ -3,9 +3,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..agent.loop import DEFAULT_MAX_STEPS, run_agent
+from ..agent.summary import ChatSummary
 from ..config import DATA_DIR, read_json, write_json
 from ..engine.base import GenerationParams
 from ..engine.template import asks_about_image
@@ -21,8 +22,14 @@ class ChatMessage(BaseModel):
     content: Any = ""
 
 
+class SavedSummary(BaseModel):
+    text: str
+    covered: int = Field(ge=0)
+
+
 class ChatPayload(BaseModel):
     messages: List[ChatMessage]
+    summary: Optional[SavedSummary] = None
     system_prompt: Optional[str] = None
     agent_mode: bool = False
     max_steps: int = DEFAULT_MAX_STEPS
@@ -65,6 +72,7 @@ async def chat(payload: ChatPayload, request: Request):
         stop=payload.stop,
     )
     cancel = threading.Event()
+    summary = ChatSummary(manager, **payload.summary.model_dump()) if payload.summary else ChatSummary(manager)
 
     async def events():
         try:
@@ -79,6 +87,7 @@ async def chat(payload: ChatPayload, request: Request):
                     payload.max_steps,
                     lambda history: chat_tools.inject(history, tools_on),
                     approvals,
+                    summary,
                 ),
                 cancel,
                 HEARTBEAT_SECONDS,

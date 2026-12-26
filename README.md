@@ -121,7 +121,7 @@ Settings, saved MCP servers and chats live in `~/.llm-workstation`. Set `LLM_WOR
 - **Models larger than the GPU** work as GGUF files. **Runs on** in the My models page is Auto by default: it puts as many layers on the GPU as fit and runs the rest from RAM. You can also pick the GPU only, RAM only, or your own split. The more runs from RAM, the slower the answers, and a model larger than GPU and RAM together is read from disk, which is too slow for chatting. The store marks models that need both. This needs the CUDA build described in **GGUF on a GPU**.
 - Find models in the **Model store** or load them by name or link in **My models**. Image and video models also load in their own pages. One model runs at a time, so loading one replaces the current one.
 - **Precision** for Transformers models is yours to pick: 4-bit takes the least memory, 16-bit keeps the full quality, 8-bit sits in between. Auto uses 16-bit when it fits easily and 4-bit otherwise. Your choice is remembered per model, and **Measured speed** lists each precision apart. A GGUF file already has its precision, such as Q4_K_M in its name.
-- When a conversation outgrows the context, the oldest turns are left out and the app says so.
+- Before a chat outgrows the context, the model writes a summary of the older messages and goes on with that, keeping the newest ones as they are. You still see the whole chat, and can open the summary to check what the model remembers. If the summary fails, the oldest turns are left out and the app says so. Background tasks use their plan and notes instead.
 - Stop really stops generation on the server, and so does closing the page.
 - Split GGUF files download and load as one model.
 

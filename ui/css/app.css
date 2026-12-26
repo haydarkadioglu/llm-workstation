@@ -378,3 +378,4 @@ a.button { padding: 7px 12px; background: var(--surface-2); border: 1px solid va
 @media (prefers-reduced-motion: reduce) { .sidebar { transition: none !important; } }
 .pane-hint + .toggle { margin-bottom: 12px; }
 .tool-row .name .badge { margin-left: 8px; }
+.fold-body .md { white-space: normal; }

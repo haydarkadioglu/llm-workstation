@@ -49,6 +49,10 @@ def _drop_oldest_step(messages: List[dict], start: int) -> bool:
     return True
 
 
+def answer_reserve(context_length: int, max_tokens: int) -> int:
+    return max(MIN_RESPONSE_TOKENS, min(max_tokens, int(context_length * RESPONSE_RESERVE)))
+
+
 def fit_context(
     messages: List[dict],
     tools: Optional[List[dict]],
@@ -57,8 +61,7 @@ def fit_context(
     max_tokens: int,
 ) -> Tuple[List[dict], int, int]:
     """Drop old turns until the prompt fits. Returns (messages, prompt tokens, turns dropped)."""
-    reserve = max(MIN_RESPONSE_TOKENS, min(max_tokens, int(context_length * RESPONSE_RESERVE)))
-    budget = context_length - reserve
+    budget = context_length - answer_reserve(context_length, max_tokens)
     trimmed = list(messages)
     dropped = 0
     used = count_tokens(trimmed, tools)

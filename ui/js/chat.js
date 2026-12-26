@@ -260,7 +260,12 @@ function renderChat() {
   }
   let turn = null;
   const cards = {};
+  const summary = currentSummary();
   chat.messages.forEach((message, index) => {
+    if (summary?.covered === index) {
+      box.append(summaryNote(summary)); // it stands for everything above
+      turn = null;
+    }
     if (message.role === "user") {
       box.append(message.event ? taskEvent(message, index) : userMessage(message, index));
       turn = null;
@@ -536,7 +541,7 @@ function showContext(context) {
   $("contextFill").style.width = `${pct}%`;
   $("contextMeter").classList.toggle("full", pct >= 80);
   $("contextText").textContent = `${context.used.toLocaleString()} / ${context.limit.toLocaleString()}`;
-  $("contextMeter").title = `This chat fills ${pct}% of what the model can remember. When it is full, the oldest messages are left out.`;
+  $("contextMeter").title = `This chat fills ${pct}% of what the model can remember. Before it is full, the oldest messages are summarized.`;
 }
 
 function handleEvent(event, view) {
@@ -566,6 +571,16 @@ function handleEvent(event, view) {
     case "waiting":
       view.setPhase("The model is busy with another request");
       break;
+    case "summarizing":
+      view.setPhase("Summarizing the older messages");
+      break;
+    case "summary": {
+      const summary = { text: event.text, covered: event.covered };
+      chat.summaries = [...(chat.summaries || []).slice(-9), summary];
+      view.endText();
+      view.turn.append(summaryNote(summary));
+      break;
+    }
     case "context":
       chat.context = { used: event.used, limit: event.limit };
       showContext(chat.context);
@@ -616,6 +631,23 @@ async function readEvents(response, view) {
   }
 }
 
+/** The newest summary that still fits, since Edit and Retry can cut the chat before it. */
+function currentSummary() {
+  chat.summaries = (chat.summaries || []).filter((summary) => summary.covered < chat.messages.length);
+  return chat.summaries[chat.summaries.length - 1] || null;
+}
+
+function summaryNote({ text }) {
+  const body = el("div", { class: "fold-body" });
+  appendMarkdown(body, text);
+  return el(
+    "details",
+    { class: "fold" },
+    el("summary", { textContent: "Older messages were summarized for the model. Show what it remembers" }),
+    body,
+  );
+}
+
 function historyForModel() {
   return chat.messages.map(({ role, content, tool_calls, tool_call_id, name }) => ({
     role,
@@ -642,7 +674,7 @@ async function generate() {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: historyForModel(), ...requestParams() }),
+      body: JSON.stringify({ messages: historyForModel(), summary: currentSummary(), ...requestParams() }),
       signal: controller.signal,
     });
     if (!response.ok) {
